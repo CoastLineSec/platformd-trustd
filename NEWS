@@ -1,6 +1,19 @@
 platformd-trustd NEWS
 =====================
 
+CHANGES WITH 0.1.8:
+
+        * The documentation now describes the handling of legacy boot
+          references and the removal of stale references by the
+          kernel-install plugin.
+
+        * The trustctl(1) manual page now documents when a session ID is
+          required by the explain command. The platform trust documentation
+          also covers cancellation of pending verification requests.
+
+        * There are no changes to the service, the command line tools or
+          the PAM module.
+
 CHANGES WITH 0.1.7:
 
         * trustctl provision now rejects incomplete or malformed PCR 11
