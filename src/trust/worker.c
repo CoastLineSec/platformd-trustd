@@ -12,8 +12,6 @@
 
 #include "worker.h"
 
-#define WORKER_REPLY_MAX (16U * 1024 * 1024)
-
 struct Worker {
         sd_event_source *io, *child, *timer;
         pid_t pid;
@@ -54,25 +52,28 @@ static int worker_read(Worker *w) {
         for (;;) {
                 ssize_t n;
 
-                if (w->allocated - w->size < 4096) {
+                if (w->allocated == w->size && w->size < WORKER_REPLY_MAX) {
                         size_t allocated = w->allocated + 65536;
                         char *buffer;
 
                         if (allocated > WORKER_REPLY_MAX)
-                                return -E2BIG;
+                                allocated = WORKER_REPLY_MAX;
                         buffer = realloc(w->buffer, allocated + 1);
                         if (!buffer)
                                 return -ENOMEM;
                         w->buffer = buffer;
                         w->allocated = allocated;
                 }
-                n = read(w->fd, w->buffer + w->size, w->allocated - w->size);
+                /* At the limit use the terminator byte to distinguish EOF from excess data. */
+                n = read(w->fd, w->buffer + w->size, w->size == WORKER_REPLY_MAX ? 1 : w->allocated - w->size);
                 if (n < 0 && errno == EINTR)
                         continue;
                 if (n < 0)
                         return errno == EAGAIN ? 0 : -errno;
                 if (n == 0)
                         return 0;
+                if (w->size == WORKER_REPLY_MAX)
+                        return -E2BIG;
                 w->size += (size_t) n;
                 w->buffer[w->size] = 0;
         }
