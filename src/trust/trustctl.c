@@ -1134,28 +1134,28 @@ static void usage(void) {
 static int dispatch_command(int argc, char *argv[]) {
         const char *cmd = argc > 1 ? argv[1] : "status";
 
-        if (streq(cmd, "status"))
+        if (streq(cmd, "status") && argc <= 2)
                 return cmd_status();
-        if (streq(cmd, "list-sessions"))
+        if (streq(cmd, "list-sessions") && argc == 2)
                 return cmd_list_sessions();
-        if (streq(cmd, "session") && argc > 2)
+        if (streq(cmd, "session") && argc == 3)
                 return cmd_session(argv[2]);
-        if (streq(cmd, "explain") && argc > 2)
+        if (streq(cmd, "explain") && (argc == 3 || argc == 4))
                 return cmd_explain(argv[2], argc > 3 ? argv[3] : "");
-        if (streq(cmd, "events"))
+        if (streq(cmd, "events") && argc == 2)
                 return cmd_events();
-        if (streq(cmd, "runtime-log"))
+        if (streq(cmd, "runtime-log") && argc == 2)
                 return cmd_runtime_log();
-        if (streq(cmd, "provision") && argc > 2)
+        if (streq(cmd, "provision") && (argc == 3 || argc == 4))
                 return cmd_provision(argv[2], argc > 3 ? argv[3] :
                                      strrchr(argv[2], '/') ? strrchr(argv[2], '/') + 1 : argv[2]);
-        if (streq(cmd, "remove-boot-reference") && argc > 2)
+        if (streq(cmd, "remove-boot-reference") && argc == 3)
                 return remove_boot_reference(argv[2]);
-        if (streq(cmd, "pcrs"))
+        if (streq(cmd, "pcrs") && argc == 2)
                 return cmd_pcrs();
-        if (streq(cmd, "attest"))
+        if (streq(cmd, "attest") && argc <= 3)
                 return cmd_attest(argc > 2 ? argv[2] : NULL);
-        if (streq(cmd, "attest-token"))
+        if (streq(cmd, "attest-token") && argc <= 3)
                 return cmd_attest_token(argc > 2 ? argv[2] : NULL);
         if (streq(cmd, "verify-attestation"))
                 return cmd_verify_attestation(argc - 2, argv + 2);
@@ -1165,15 +1165,15 @@ static int dispatch_command(int argc, char *argv[]) {
             streq(cmd, "enrollment-status") || streq(cmd, "enrollment-revoke") ||
             streq(cmd, "request-begin") || streq(cmd, "request-cancel") || streq(cmd, "request-complete"))
                 return cmd_enrollment(cmd, argc - 2, argv + 2);
-        if (streq(cmd, "enroll"))
+        if (streq(cmd, "enroll") && argc == 2)
                 return cmd_enroll();
-        if (streq(cmd, "activate-credential") && argc > 3)
+        if (streq(cmd, "activate-credential") && argc == 4)
                 return cmd_activate_credential(argv[2], argv[3]);
-        if (streq(cmd, "help") || streq(cmd, "-h") || streq(cmd, "--help")) {
+        if (argc == 2 && (streq(cmd, "help") || streq(cmd, "-h") || streq(cmd, "--help"))) {
                 usage();
                 return EXIT_SUCCESS;
         }
-        fprintf(stderr, "trustctl: unknown or incomplete command '%s'\n\n", cmd);
+        fprintf(stderr, "trustctl: unknown command or wrong number of arguments for '%s'\n\n", cmd);
         usage();
         return EXIT_FAILURE;
 }

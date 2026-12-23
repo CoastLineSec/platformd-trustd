@@ -99,6 +99,9 @@ fi
 "$TRUSTCTL" status | grep -q "^Boot:" || fail "trustctl status: no boot evidence"
 for cmd in pcrs list-sessions events runtime-log; do
         "$TRUSTCTL" "$cmd" >/dev/null 2>&1 || fail "trustctl $cmd errored"
+        if "$TRUSTCTL" "$cmd" extra >/dev/null 2>&1; then
+                fail "trustctl $cmd accepted an unexpected argument"
+        fi
 done
 
 # Boot references are keyed independently. Removing one must not remove another.
@@ -108,6 +111,11 @@ printf '%s\n' '{"pcrBank":"sha256","pcr11":["aa"],"referenceId":"first"}' \
         > "$REFSTATE/boot-references/first.json"
 printf '%s\n' '{"pcrBank":"sha256","pcr11":["bb"],"referenceId":"second"}' \
         > "$REFSTATE/boot-references/second.json"
+if PLATFORMD_TRUSTD_STATE="$REFSTATE" "$TRUSTCTL" remove-boot-reference first second >/dev/null 2>&1; then
+        fail "remove-boot-reference accepted a second identifier"
+fi
+[ -e "$REFSTATE/boot-references/first.json" ] \
+        || fail "remove-boot-reference modified state on an argument error"
 PLATFORMD_TRUSTD_STATE="$REFSTATE" "$TRUSTCTL" remove-boot-reference first \
         || fail "remove-boot-reference failed"
 [ ! -e "$REFSTATE/boot-references/first.json" ] \
