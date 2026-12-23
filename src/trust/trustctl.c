@@ -819,11 +819,10 @@ static int boot_reference_path(const char *id, char **ret_dir, char **ret_path) 
         return 0;
 }
 
-/* Run argv[] (no shell), capturing stdout into *out (malloc'd). Returns the exit
- * status, or -1 on a spawn failure. */
 static int run_capture(char *const argv[], char **out) {
         _cleanup_free_ char *buf = NULL;
         size_t len = 0, cap = 0;
+        bool complete = false;
         int pipefd[2], status;
         pid_t pid;
 
@@ -847,7 +846,13 @@ static int run_capture(char *const argv[], char **out) {
         for (;;) {
                 char chunk[4096];
                 ssize_t n = read(pipefd[0], chunk, sizeof chunk);
-                if (n <= 0)
+                if (n < 0 && errno == EINTR)
+                        continue;
+                if (n == 0) {
+                        complete = true;
+                        break;
+                }
+                if (n < 0 || memchr(chunk, 0, (size_t) n))
                         break;
                 if (out) {
                         char *nb;
@@ -862,7 +867,10 @@ static int run_capture(char *const argv[], char **out) {
                 }
         }
         close(pipefd[0]);
-        if (waitpid(pid, &status, 0) < 0)
+        while (waitpid(pid, &status, 0) < 0)
+                if (errno != EINTR)
+                        return -1;
+        if (!complete)
                 return -1;
         if (out && buf) {
                 buf[len] = 0;
@@ -886,23 +894,31 @@ static int write_boot_reference(const char *uki, const char *reference_id, const
                 return EXIT_FAILURE;
         }
 
-        while ((p = strstr(p, "11:sha256="))) {
+        while (*p) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *s = NULL;
-                char hex[80];
-                size_t k = 0;
+                static const char prefix[] = "11:sha256=";
+                char hex[65];
+                const char *line, *end;
 
-                p += strlen("11:sha256=");
-                while (k < sizeof hex - 1 && isxdigit((unsigned char) p[k])) {
-                        hex[k] = p[k];
-                        k++;
-                }
-                hex[k] = 0;
-                if (k == 0)
+                p += strspn(p, " \t\r\n");
+                line = p;
+                end = line + strcspn(line, "\n");
+                p = end;
+                if (!*line || *line == '#')
                         continue;
+                while (end > line && isspace((unsigned char) end[-1]))
+                        end--;
+                if ((size_t) (end - line) != strlen(prefix) + sizeof hex - 1 ||
+                    strncmp(line, prefix, strlen(prefix)) != 0 ||
+                    strspn(line + strlen(prefix), "0123456789abcdefABCDEF") != sizeof hex - 1) {
+                        fprintf(stderr, "trustctl: invalid PCR 11 prediction in systemd-measure output\n");
+                        return EXIT_FAILURE;
+                }
+                memcpy(hex, line + strlen(prefix), sizeof hex - 1);
+                hex[sizeof hex - 1] = 0;
                 if (sd_json_variant_new_string(&s, hex) < 0 || sd_json_variant_append_array(&arr, s) < 0)
                         return EXIT_FAILURE;
                 nv++;
-                p += k;
         }
         if (nv == 0) {
                 fprintf(stderr, "trustctl: no PCR 11 prediction in systemd-measure output\n");

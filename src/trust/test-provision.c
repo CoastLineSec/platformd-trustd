@@ -40,6 +40,35 @@ static const char *const sections[] = {
         "pcrpkey", "dtbauto", "hwids", "profile", "efifw",
 };
 
+static void test_measure_output(void) {
+        static const char digest[] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        static const char *const invalid[] = {
+                "11:sha256=abc",
+                "11:sha256=",
+                "11:sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0",
+                "11:sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef!",
+                "111:sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        };
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *original = NULL;
+        _cleanup_free_ char *valid = NULL;
+
+        assert(asprintf(&valid, "11:sha256=%s\n", digest) >= 0);
+        assert(write_boot_reference("test.efi", "entry", valid) == EXIT_SUCCESS);
+        original = read_reference("entry");
+
+        for (size_t i = 0; i < sizeof invalid / sizeof *invalid; i++) {
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *current = NULL;
+                _cleanup_free_ char *output = NULL;
+
+                assert(asprintf(&output, "%s%s\n", valid, invalid[i]) >= 0);
+                assert(write_boot_reference("replacement.efi", "entry", output) == EXIT_FAILURE);
+                current = read_reference("entry");
+                assert(sd_json_variant_equal(original, current));
+        }
+
+        assert(remove_boot_reference("entry") == EXIT_SUCCESS);
+}
+
 static void test_provision(size_t n_sections, bool supported) {
         char directory[] = "/tmp/platformd-provision.XXXXXX";
         char *args[3 + sizeof sections / sizeof *sections + 1] = {
@@ -115,6 +144,7 @@ int main(void) {
         char *help_args[] = { SYSTEMD_MEASURE, "--help", NULL };
         _cleanup_free_ char *help = NULL;
 
+        test_measure_output();
         if (access(SYSTEMD_MEASURE, X_OK) < 0)
                 return 77;
 
