@@ -14,10 +14,21 @@ done
 test_binary=$1
 test_dir=$(mktemp -d /tmp/platformd-tpm.XXXXXX)
 test_pid=
+
+stop_tpm() {
+        if command -v swtpm_ioctl >/dev/null; then
+                timeout 3 swtpm_ioctl --unix "$test_socket.ctrl" -s || kill -KILL "$test_pid"
+        else
+                kill "$test_pid"
+        fi
+        pid=$test_pid
+        test_pid=
+        wait "$pid"
+}
+
 cleanup() {
         if [ -n "$test_pid" ]; then
-                kill "$test_pid" 2>/dev/null || :
-                wait "$test_pid" || :
+                stop_tpm 2>/dev/null || :
         fi
         rm -rf -- "$test_dir"
 }
@@ -44,9 +55,7 @@ start_tpm() {
 
 restart_tpm() {
         tpm2_shutdown -c
-        kill "$test_pid"
-        wait "$test_pid"
-        test_pid=
+        stop_tpm
         start_tpm "$1"
 }
 

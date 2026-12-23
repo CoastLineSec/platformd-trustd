@@ -16,7 +16,11 @@ test_dir=$(mktemp -d /tmp/platformd-startup.XXXXXX)
 test_pid=
 cleanup() {
         if [ -n "$test_pid" ]; then
-                kill "$test_pid" 2>/dev/null || :
+                if command -v swtpm_ioctl >/dev/null; then
+                        timeout 3 swtpm_ioctl --unix "$test_dir/tpm.sock.ctrl" -s || kill -KILL "$test_pid" 2>/dev/null || :
+                else
+                        kill "$test_pid" 2>/dev/null || :
+                fi
                 wait "$test_pid" || :
         fi
         rm -rf -- "$test_dir"
