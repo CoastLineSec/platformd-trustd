@@ -3,7 +3,7 @@
   "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 
-<refentry id="trustctl" xmlns:xi="http://www.w3.org/2001/XInclude">
+<refentry id="trustctl">
 
   <refentryinfo>
     <title>trustctl</title>
@@ -79,13 +79,13 @@
       </varlistentry>
 
       <varlistentry>
-        <term><command>explain</command> <replaceable>POLICY</replaceable> <replaceable>ID</replaceable></term>
-        <listitem><para>Evaluate <replaceable>POLICY</replaceable> for the session
-        <replaceable>ID</replaceable> and print the result, stable reason code,
-        descriptive reason, and freshness window. The policies are
-        <constant>verified-boot</constant>,
-        <constant>fresh-user-verification</constant>, and
-        <constant>local-trusted-session</constant>. The result is
+        <term><command>explain</command> <replaceable>POLICY</replaceable> <optional><replaceable>ID</replaceable></optional></term>
+        <listitem><para>Evaluate <replaceable>POLICY</replaceable> and print the
+        result, stable reason code, descriptive reason, and freshness window.
+        <constant>verified-boot</constant> does not require a session.
+        <constant>fresh-user-verification</constant> and
+        <constant>local-trusted-session</constant> require a session
+        <replaceable>ID</replaceable>. The result is
         <literal>policy-satisfied</literal> or
         <literal>denied</literal>.</para></listitem>
       </varlistentry>
@@ -407,21 +407,29 @@
         <term><command>provision</command> <replaceable>UKI</replaceable> [<replaceable>REFERENCE-ID</replaceable>]</term>
         <listitem><para>Compute the expected boot measurement from the sections of
         the unified kernel image <replaceable>UKI</replaceable>, using
-        <citerefentry project='man-pages'><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry>,
-        and record it for one boot entry. <replaceable>REFERENCE-ID</replaceable>
-        defaults to the UKI filename. This is normally run by the
-        <citerefentry><refentrytitle>kernel-install</refentrytitle><manvolnum>8</manvolnum></citerefentry>
-        plugin on each kernel installation.</para>
+        <citerefentry><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry>,
+        and record it for one boot entry. The image must be a non-empty
+        regular file. <replaceable>REFERENCE-ID</replaceable> defaults to the
+        UKI filename. It must consist of 1 to 128 alphanumeric characters,
+        dots, underscores, plus signs, or hyphens and must not start with a
+        dot.</para>
 
         <para>The installed measurement tool must support each measured section
         present in the UKI. Images containing <literal>.efifw</literal> require
-        support for <option>--efifw=</option>. If calculation fails, no new
-        reference is written.</para></listitem>
+        support for <option>--efifw=</option>. If calculation fails or the
+        PCR 11 predictions are missing or malformed, <command>provision</command>
+        leaves any existing reference unchanged.</para>
+
+        <para>For the <literal>uki</literal> layout, the
+        <citerefentry><refentrytitle>kernel-install</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        plugin uses the kernel version as the identifier. It removes the
+        reference if the image is missing or provisioning fails.</para></listitem>
       </varlistentry>
 
       <varlistentry>
         <term><command>remove-boot-reference</command> <replaceable>REFERENCE-ID</replaceable></term>
-        <listitem><para>Remove the reference for one boot entry. The
+        <listitem><para>Remove the reference for one boot entry. Existing
+        identifiers beginning with a dot are accepted for removal. The
         <citerefentry><refentrytitle>kernel-install</refentrytitle><manvolnum>8</manvolnum></citerefentry>
         plugin uses this when removing a kernel.</para></listitem>
       </varlistentry>
@@ -465,7 +473,7 @@
 
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>platformd-trustd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
-      <member><citerefentry project='man-pages'><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>

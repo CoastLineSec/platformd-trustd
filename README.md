@@ -61,7 +61,8 @@ The runtime log requires explicit NV index initialization. Attestation uses a
 platformd-specific JSON envelope, not an IETF Entity Attestation Token.
 
 See [Platform Trust](docs/platform-trust.md),
-`platformd-trustd.service(8)`, `trustctl(1)`, and `pam_platformd(8)`.
+[platformd-trustd.service(8)](man/platformd-trustd.service.xml),
+[trustctl(1)](man/trustctl.xml), and [pam_platformd(8)](man/pam_platformd.xml).
 
 ## License
 

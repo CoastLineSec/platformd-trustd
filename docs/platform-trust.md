@@ -14,7 +14,7 @@ result.
 
 The system service listens on
 `/run/platformd-trustd/io.platformd.Trust`. The socket implements the
-`io.platformd.Trust` Varlink interface.
+[`io.platformd.Trust`](../src/trust/io.platformd.Trust.varlink) Varlink interface.
 
 The following methods read collected state:
 
@@ -26,12 +26,12 @@ The following methods read collected state:
 * `ListAuthEvents`
 * `GetRuntimeLog`
 
-`EvaluatePolicy` evaluates a named policy. `SubmitAuthEvent` accepts an
-authentication event from a caller with user ID 0. `Attest`,
-`GetAttestationToken`, `GetEnrollment`, and `ActivateCredential` perform TPM
-operations and also require user ID 0.
+`EvaluatePolicy` evaluates a named policy. `SubmitAuthEvent` records an
+authentication event. `SubmitVerificationEvent` records successful verification
+for an application context. Both submission methods require user ID 0, as do
+`Attest`, `GetAttestationToken`, `GetEnrollment`, and `ActivateCredential`.
 
-No secret or PAM response is accepted or returned by this interface.
+The interface does not carry application secrets or PAM responses.
 
 ## Evidence
 
@@ -40,10 +40,11 @@ interfaces. Secure Boot state is observed from EFI variables. The measured boot
 record contains the TPM SHA-256 PCR bank and indicates whether the TCG event log
 is present.
 
-The boot quality is `verified-local` only when PCR 11 matches a reference under
-`/var/lib/platformd-trustd/boot-references/`. These references are generated
-from installed unified kernel images by `systemd-measure`. They are local
-reference values and do not establish an external trust root.
+The boot quality is `verified-local` when PCR 11 matches a reference in
+`/var/lib/platformd-trustd/boot-references/*.json` or the legacy file
+`/var/lib/platformd-trustd/boot-reference.json`. Hidden files are ignored.
+These references are generated from installed unified kernel images by
+`systemd-measure`. They do not establish an external trust root.
 
 User information is resolved through the User/Group Record Lookup API. A
 systemd-homed record is reported as `verified` only after an Ed25519 signature
@@ -216,7 +217,8 @@ type, source, evidence quality, and typed payload. Authentication payloads
 include all accepted event fields and the peer UID. The source identifies the
 submission interface, not an independently authenticated executable. Lock and
 sleep records identify the corresponding logind interface. Each event's clocks
-are sampled once; verification freshness uses the same authentication sample.
+are sampled once. For `SubmitAuthEvent`, freshness uses the receipt time.
+For `SubmitVerificationEvent`, it uses the declared verification time.
 
 Replay starts at `baseline`. For each event, compute `eventDigest =
 SHA256(description)` over the UTF-8 bytes of the returned JSON string, without a
@@ -307,6 +309,10 @@ proof of measurement or remote acceptance. The token remains restricted to root
 and contains the global retained history. No unprivileged export permission is
 implied by a contextual verification request. A version 2 verifier that does not
 recognize `SubmitVerificationEvent` rejects that record; it must not ignore it.
+
+`trustctl request-cancel` removes the matching request without appraising
+evidence. It succeeds if the active enrollment has no pending request.
+If a different request is pending, cancellation fails and leaves it intact.
 
 `trustctl request-complete` consumes the matching request before appraisal and
 holds the enrollment lock through verification. It requires the exact context

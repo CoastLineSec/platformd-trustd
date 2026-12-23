@@ -37,9 +37,9 @@
     local policies and can produce TPM attestation over the collected
     state.</para>
 
-    <para>The service does not authenticate users, process credentials, release
-    secrets, or grant access. A caller that consumes a policy result remains
-    responsible for enforcement.</para>
+    <para>The service does not authenticate users, process PAM responses, release
+    application secrets, or grant access. Callers remain responsible for
+    enforcing policy results.</para>
 
     <para>Boot information is obtained from EFI variables, the TPM PCR bank, and
     the TCG event log. Session state is obtained from
@@ -72,7 +72,7 @@
     <literal>success</literal>. The event must name an existing eligible logind
     session owned by the declared user ID.</para>
 
-    <para>Freshness uses <constant>CLOCK_BOOTTIME</constant>, has a default
+    <para>Freshness uses <constant>CLOCK_BOOTTIME</constant> and has a default
     window of 300 seconds. Sleep preparation and its completion both clear
     freshness, including canceled sleep attempts. Events received while sleep
     preparation is active or its state is unavailable do not establish freshness.
@@ -90,16 +90,21 @@
     measurement records. It also contains methods for evaluating policies and
     producing attestation.</para>
 
-    <para><function>SubmitAuthEvent</function> requires a caller with user ID 0.
-    It validates field lengths and values, the declared user name and user ID,
-    the named session, and session ownership. Records from
+    <para><function>SubmitAuthEvent</function> validates field lengths and
+    values, the declared user name and user ID, the named session, and
+    session ownership. Records from
     <filename>pam_platformd.so</filename> use the
     <literal>session</literal> phase and are audit records only. They do not
     establish freshness.</para>
 
-    <para>The attestation methods also require user ID 0. Reading collected
-    state and evaluating a policy do not require privilege. No secret or PAM
-    response is carried by the interface.</para>
+    <para><function>SubmitVerificationEvent</function> records successful
+    verification for an application context. The session must be local,
+    active, unlocked, and owned by the declared user. Freshness is measured
+    from the reported verification time rather than the time of receipt.</para>
+
+    <para>Both submission methods and the attestation methods require
+    user ID 0. Reading collected state and evaluating a
+    policy do not require privilege.</para>
   </refsect1>
 
   <refsect1>
@@ -123,7 +128,7 @@
 
     <para>The boot is reported as <literal>verified-local</literal> when PCR 11
     matches a reference generated from an installed unified kernel image by
-    <citerefentry project='man-pages'><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry>.
+    <citerefentry><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry>.
     The references are maintained by a
     <citerefentry><refentrytitle>kernel-install</refentrytitle><manvolnum>8</manvolnum></citerefentry>
     plugin. They are local reference values and do not establish an external
@@ -172,7 +177,14 @@
 
       <varlistentry>
         <term><filename>/var/lib/platformd-trustd/boot-references/*.json</filename></term>
-        <listitem><para>Local boot measurement references.</para></listitem>
+        <listitem><para>Local boot measurement references, one per boot entry.
+        Hidden files are ignored.</para></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><filename>/var/lib/platformd-trustd/boot-reference.json</filename></term>
+        <listitem><para>Single boot measurement reference, read for
+        compatibility with older installations.</para></listitem>
       </varlistentry>
 
       <varlistentry>
@@ -191,7 +203,7 @@
       <member><citerefentry><refentrytitle>trustctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>pam_platformd</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
-      <member><citerefentry project='man-pages'><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
