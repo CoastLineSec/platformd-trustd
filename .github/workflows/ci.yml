@@ -54,7 +54,7 @@ jobs:
           retry pacman -Syu --noconfirm --needed \
             git base-devel meson ninja gperf python python-jinja \
             systemd pam openssl tpm2-tss dbus swtpm tpm2-tools \
-            libxslt libxml2 docbook-xsl groff shellcheck actionlint
+            libxslt libxml2 docbook-xml docbook-xsl groff python-markdown-it-py shellcheck actionlint
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
