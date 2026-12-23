@@ -69,6 +69,23 @@ static void test_measure_output(void) {
         assert(remove_boot_reference("entry") == EXIT_SUCCESS);
 }
 
+static void test_invalid_image(void) {
+        char path[] = "/tmp/platformd-empty-uki.XXXXXX";
+        int fd;
+
+        fd = mkstemp(path);
+        assert(fd >= 0);
+        assert(close(fd) == 0);
+        assert(cmd_provision(path, "empty") == EXIT_FAILURE);
+        assert(unlink(path) == 0);
+
+        assert(mkfifo(path, 0600) == 0);
+        alarm(5);
+        assert(cmd_provision(path, "fifo") == EXIT_FAILURE);
+        alarm(0);
+        assert(unlink(path) == 0);
+}
+
 static void test_provision(size_t n_sections, bool supported) {
         char directory[] = "/tmp/platformd-provision.XXXXXX";
         char *args[3 + sizeof sections / sizeof *sections + 1] = {
@@ -145,6 +162,7 @@ int main(void) {
         _cleanup_free_ char *help = NULL;
 
         test_measure_output();
+        test_invalid_image();
         if (access(SYSTEMD_MEASURE, X_OK) < 0)
                 return 77;
 

@@ -1025,11 +1025,16 @@ static int cmd_provision(const char *uki, const char *reference_id) {
         uint8_t *img;
         char *tmp;
 
-        fd = open(uki, O_RDONLY | O_CLOEXEC);
-        if (fd < 0 || fstat(fd, &st) < 0 || st.st_size <= 0) {
+        fd = open(uki, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+        if (fd < 0 || fstat(fd, &st) < 0) {
                 fprintf(stderr, "trustctl: cannot read UKI %s: %s\n", uki, strerror(errno));
                 if (fd >= 0)
                         close(fd);
+                return EXIT_FAILURE;
+        }
+        if (!S_ISREG(st.st_mode) || st.st_size <= 0 || (uintmax_t) st.st_size > SIZE_MAX) {
+                fprintf(stderr, "trustctl: expected a non-empty regular UKI file: %s\n", uki);
+                close(fd);
                 return EXIT_FAILURE;
         }
         img = mmap(NULL, (size_t) st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
