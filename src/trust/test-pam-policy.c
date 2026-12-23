@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
