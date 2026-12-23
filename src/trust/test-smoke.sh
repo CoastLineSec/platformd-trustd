@@ -60,6 +60,11 @@ OUT="$("$TRUSTCTL" status 2>&1)" || { echo "FAIL: trustctl status errored"; echo
 echo "$OUT"
 echo "$OUT" | grep -q "^Boot:" || { echo "FAIL: no boot evidence in status output"; exit 1; }
 
+if "$TRUSTCTL" status >/dev/full 2>/dev/null; then
+        echo "FAIL: trustctl ignored an output error"
+        exit 1
+fi
+
 "$TRUSTCTL" list-sessions >/dev/null 2>&1 || { echo "FAIL: trustctl list-sessions errored"; exit 1; }
 
 echo "OK: daemon serves io.platformd.Trust; trustctl reads boot evidence + sessions"

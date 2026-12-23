@@ -1110,7 +1110,7 @@ static void usage(void) {
                "  trustctl remove-boot-reference <id>  Remove one boot-entry reference\n");
 }
 
-int main(int argc, char *argv[]) {
+static int dispatch_command(int argc, char *argv[]) {
         const char *cmd = argc > 1 ? argv[1] : "status";
 
         if (streq(cmd, "status"))
@@ -1155,4 +1155,16 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "trustctl: unknown or incomplete command '%s'\n\n", cmd);
         usage();
         return EXIT_FAILURE;
+}
+
+int main(int argc, char *argv[]) {
+        int r;
+
+        r = dispatch_command(argc, argv);
+        if (r == EXIT_SUCCESS && (fflush(stdout) != 0 || ferror(stdout))) {
+                fprintf(stderr, "trustctl: failed to write output\n");
+                return EXIT_FAILURE;
+        }
+
+        return r;
 }
