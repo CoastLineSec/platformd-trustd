@@ -889,7 +889,7 @@ static int write_boot_reference(const char *uki, const char *reference_id, const
         size_t off = 0, len;
         int dirfd = -1, fd = -1, nv = 0, r;
 
-        if (!boot_reference_id_valid(reference_id)) {
+        if (!boot_reference_id_valid(reference_id) || reference_id[0] == '.') {
                 fprintf(stderr, "trustctl: invalid boot reference identifier '%s'\n", reference_id ?: "");
                 return EXIT_FAILURE;
         }

@@ -53,6 +53,8 @@ static void test_measure_output(void) {
         _cleanup_free_ char *valid = NULL;
 
         assert(asprintf(&valid, "11:sha256=%s\n", digest) >= 0);
+        assert(write_boot_reference("test.efi", ".hidden", valid) == EXIT_FAILURE);
+        assert(remove_boot_reference(".hidden") == EXIT_SUCCESS);
         assert(write_boot_reference("test.efi", "entry", valid) == EXIT_SUCCESS);
         original = read_reference("entry");
 
