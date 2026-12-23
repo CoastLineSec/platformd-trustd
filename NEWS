@@ -1,6 +1,26 @@
 platformd-trustd NEWS
 =====================
 
+CHANGES WITH 0.1.7:
+
+        * trustctl provision now rejects incomplete or malformed PCR 11
+          predictions from systemd-measure without replacing the existing
+          boot reference. Kernel images must be non-empty regular files.
+          Opening a named pipe no longer blocks provisioning.
+
+        * Boot reference identifiers beginning with a dot are no longer
+          accepted by trustctl provision, as such references are ignored
+          by platformd-trustd. Existing entries may still be removed with
+          trustctl remove-boot-reference.
+
+        * trustctl now reports failures writing to standard output and
+          rejects excess positional arguments. In particular, specifying
+          multiple identifiers after remove-boot-reference no longer
+          removes the first entry.
+
+        * platformd-trustd now accepts worker replies up to and including
+          the 16 MiB limit.
+
 CHANGES WITH 0.1.6:
 
         Incompatible changes:
