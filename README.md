@@ -1,3 +1,5 @@
+![platformd](docs/platformd-logo.png)
+
 # platformd-trustd
 
 platformd-trustd collects boot, login session, user identity, and authentication
