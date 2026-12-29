@@ -132,6 +132,8 @@ static void check_policy(Manager *m, bool satisfied) {
                      satisfied ? "policy-satisfied" : "denied"));
         assert(streq(sd_json_variant_string(sd_json_variant_by_key(result, "reasonCode")),
                      satisfied ? "verification-fresh" : "verification-missing"));
+        assert(streq(sd_json_variant_string(sd_json_variant_by_key(result, "verificationSource")),
+                     satisfied ? "platformd-verifyd" : ""));
         sd_json_variant_unref(parameters);
 }
 
@@ -153,6 +155,7 @@ int main(void) {
         sd_bus *sender = NULL;
         sd_event *event = NULL;
         Manager m = { .fresh_window = 300 };
+        TrackedSession *s;
         unsigned n;
         sigset_t signals;
 
@@ -189,6 +192,23 @@ int main(void) {
         submit(&m, getuid() + 1);
         assert(reply_error && streq(reply_error, "io.platformd.Trust.InvalidAuthEvent"));
         assert(m.n_events == n);
+
+        s = find_tracked(&m, "test-session");
+        assert(s);
+        m.verification_invalidated_usec = UINT64_MAX;
+        check_submission(&m, false);
+        check_policy(&m, false);
+        invalidate_verification_epoch(&m);
+        s->verification_invalidated_usec = UINT64_MAX;
+        check_submission(&m, false);
+        check_policy(&m, false);
+        invalidate_session_verification(s);
+        trust_session_set_lock(&s->state, 1);
+        check_submission(&m, false);
+        trust_session_set_lock(&s->state, -1);
+        check_submission(&m, false);
+        trust_session_set_lock(&s->state, 0);
+        check_policy(&m, false);
         check_submission(&m, true);
         check_policy(&m, true);
 

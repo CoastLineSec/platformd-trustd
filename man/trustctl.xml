@@ -81,7 +81,8 @@
       <varlistentry>
         <term><command>explain</command> <replaceable>POLICY</replaceable> <optional><replaceable>ID</replaceable></optional></term>
         <listitem><para>Evaluate <replaceable>POLICY</replaceable> and print the
-        result, stable reason code, descriptive reason, and freshness window.
+        result, stable reason code, descriptive reason, verification source
+        if available, and freshness window.
         <constant>verified-boot</constant> does not require a session.
         <constant>fresh-user-verification</constant> and
         <constant>local-trusted-session</constant> require a session

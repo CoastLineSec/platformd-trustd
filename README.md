@@ -47,10 +47,11 @@ trustctl events
 ```
 
 Session lock state is obtained from the logind `LockedHint` property.
-Verification freshness is established only by an accepted successful
-`platformd-verify` event for an existing eligible session. Session creation,
-unlock notifications, and records submitted by `pam_platformd.so` do not
-establish freshness.
+By default, only a successful `platformd-verify` event for an eligible session
+establishes verification freshness. Completed login declarations are audit
+records unless the administrator lists the PAM service in
+`PLATFORMD_TRUST_LOGIN_SERVICES`. Session creation, unlock notifications, and
+records submitted by `pam_platformd.so` do not establish freshness.
 
 Attestation production is unavailable when the package is built without TPM2-TSS
 or the system has no usable TPM. Offline attestation verification requires an

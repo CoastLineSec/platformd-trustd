@@ -80,11 +80,14 @@ type PolicyResult (
         result: string,
         reasonCode: string,
         reason: string,
-        windowSec: int
+        windowSec: int,
+        verificationSource: string
 )
 
 # Evaluate a named local policy. reasonCode is stable and machine-readable.
 # result is "policy-satisfied" or "denied".
+# verificationSource names the last qualifying session evidence, even when
+# stale: "platformd-verifyd" or "pam-login". Empty if absent or not applicable.
 method EvaluatePolicy(policy: string, sessionId: string) -> (result: PolicyResult)
 
 type AuthEvent (
@@ -105,7 +108,8 @@ type AuthEvent (
 # Submit an authentication event. The caller must be root, and the named session
 # must exist and belong to uid. Events are retained as declared audit evidence.
 # Only a successful platformd-verifyd event from the platformd-verify PAM service
-# qualifies as session freshness.
+# qualifies for freshness. The session must be unlocked and the receipt time
+# must follow the last manager and session invalidations.
 method SubmitAuthEvent(
         user: string,
         uid: int,
@@ -142,6 +146,32 @@ method SubmitVerificationEvent(
 
 # Recent authentication events, newest first. The list is bounded and in-memory.
 method ListAuthEvents() -> (events: []AuthEvent)
+
+# Declare successful interactive PAM authentication before session setup.
+# Both timestamps must be sampled immediately after pam_authenticate,
+# in microseconds using CLOCK_BOOTTIME and CLOCK_REALTIME. The caller must be
+# root and belong to no logind session or an inherited greeter session. Automatic and
+# preauthenticated logins must not call this method. Only one declaration is
+# allowed per connection. Disconnect, expiry, suspend and logind loss cancel it.
+# Both calls reject authentication at or before the last manager invalidation.
+method BeginLoginAuthentication(
+        user: string,
+        uid: int,
+        pamService: string,
+        authenticationBoottimeUSec: int,
+        authenticationRealtimeUSec: int
+) -> ()
+
+# Declare successful account checks, credential setup and session opening on
+# the same connection. The original timestamps must remain less than 120 seconds
+# old and cannot be in the future. The peer process must be the actual logind
+# session leader for the same user and UID. The session must be known to be
+# local. Completion is single-use, including rejected calls. Evidence is
+# root-declared PAM policy success, not factor proof.
+# Authentication must also follow the last session invalidation. By default,
+# accepted declarations are audit records only. Only PAM services named in
+# PLATFORMD_TRUST_LOGIN_SERVICES may qualify for session freshness.
+method CompleteLoginAuthentication(user: string, uid: int) -> ()
 
 type RuntimeEvent (
         # Exact serialized runtime record, including timestamps and provenance.
@@ -209,5 +239,6 @@ error NoSuchSession()
 error UnknownPolicy()
 error PermissionDenied()
 error InvalidAuthEvent()
+error InvalidLoginAuthentication()
 error AttestationUnsupported()
 error AttestationFailed()

@@ -13,6 +13,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -56,7 +57,19 @@ typedef struct TrackedSession {
         sd_bus_slot *lock_query;
         TrustSessionState state;
         uint64_t verification_invalidated_usec;
+        bool login_completed, verification_from_login;
 } TrackedSession;
+
+typedef struct LoginAuthentication {
+        struct LoginAuthentication *next;
+        sd_varlink *link;
+        sd_event_source *expiry;
+        char *user, *service;
+        uid_t uid;
+        pid_t pid;
+        RuntimeTimestamp timestamp, received;
+        bool pending;
+} LoginAuthentication;
 
 typedef struct AuthEvent {
         struct AuthEvent *next;
@@ -79,11 +92,13 @@ typedef struct Manager {
         sd_varlink_server *varlink;
         TrackedSession *sessions;
         AuthEvent *events;
+        LoginAuthentication *logins;
         RuntimeEvent *runtime_log, *runtime_tail;
         unsigned n_events, n_runtime;
         bool runtime_log_incomplete;
         char baseline_runtime[65];  /* NV log value before the retained window */
         uint64_t fresh_window;    /* seconds; the fresh-user-verification window */
+        const char *login_services;
         struct IdentityRequest *identity_requests;
         sd_json_variant *identities;
         sd_bus_slot *session_query;
@@ -104,6 +119,7 @@ static Manager *manager_instance;
 static int identity_request(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_t method);
 static void runtime_event_queue(Manager *m, const char *record, uint64_t realtime_usec);
 static int backend_reply(sd_varlink *link, sd_json_variant *parameters);
+static void invalidate_login_authentications(Manager *m);
 
 static uint64_t now_boottime(void) {
         struct timespec ts;
@@ -140,6 +156,13 @@ static void record_runtime_event(Manager *m, const RuntimeTimestamp *timestamp, 
 
 static int64_t seconds_since_verify(const TrackedSession *t) {
         return trust_seconds_since_verification(t ? &t->state : NULL, now_boottime());
+}
+
+static const char *session_verification_source(const TrackedSession *s) {
+        if (!s || s->state.last_verification_boottime_usec == 0)
+                return "";
+
+        return s->verification_from_login ? "pam-login" : "platformd-verifyd";
 }
 
 /* --- boot evidence ----------------------------------------------------------- */
@@ -419,6 +442,28 @@ static void invalidate_verification_epoch(Manager *m) {
 
         m->verification_invalidated_usec = runtime_timestamp_now(&timestamp) < 0
                 ? UINT64_MAX : timestamp.boottime_usec;
+}
+
+static bool verification_time_valid(const Manager *m, uint64_t boottime_usec) {
+        return m->preparing_for_sleep == 0 && boottime_usec > m->verification_invalidated_usec;
+}
+
+static bool session_accepts_verification(const Manager *m, const TrackedSession *s,
+                                         uint64_t boottime_usec, bool login) {
+        if (!s || !verification_time_valid(m, boottime_usec) || boottime_usec <= s->verification_invalidated_usec)
+                return false;
+
+        /* Login may precede the first LockedHint reply. Policy still requires an unlocked session. */
+        return s->state.lock_state == 0 ||
+               (login && s->state.lock_state < 0 && s->verification_invalidated_usec == 0);
+}
+
+static void record_session_verification(TrackedSession *s, uint64_t boottime_usec, uint64_t realtime_usec, bool login) {
+        if (boottime_usec <= s->state.last_verification_boottime_usec)
+                return;
+
+        trust_session_record_verification(&s->state, boottime_usec, realtime_usec);
+        s->verification_from_login = login;
 }
 
 static int on_locked_hint(sd_bus_message *message, void *userdata, sd_bus_error *error) {
@@ -731,9 +776,7 @@ static int session_to_json(Manager *m, const char *id, sd_json_variant **ret) {
 
         lock_state = !t || t->state.lock_state < 0 ? "unknown" :
                      t->state.lock_state > 0 ? "locked" : "unlocked";
-        verification_source = t && t->state.last_verification_boottime_usec > 0
-                ? "platformd-verifyd"
-                : "";
+        verification_source = session_verification_source(t);
         verification_quality = *verification_source ? "declared" : "unavailable";
 
         return sd_json_buildo(ret,
@@ -866,7 +909,7 @@ static int vl_evaluate_policy(sd_varlink *link, sd_json_variant *parameters,
         };
         TrustPolicyDecision decision;
         sd_json_variant *p;
-        const char *policy, *sid;
+        const char *policy, *sid, *verification_source = "";
         uid_t uid = 0;
         int r;
 
@@ -906,6 +949,8 @@ static int vl_evaluate_policy(sd_varlink *link, sd_json_variant *parameters,
                 if (tracked) {
                         input.lock_state = tracked->state.lock_state;
                         input.seconds_since_verification = seconds_since_verify(tracked);
+                        if (!streq(policy, "verified-boot"))
+                                verification_source = session_verification_source(tracked);
                 }
                 if (streq(policy, "local-trusted-session"))
                         (void) userdb_query_identity(uid, &input.user_verified, &source, &key);
@@ -924,7 +969,8 @@ static int vl_evaluate_policy(sd_varlink *link, sd_json_variant *parameters,
                                 decision.satisfied ? "policy-satisfied" : "denied")),
                 SD_JSON_BUILD_PAIR("reasonCode", SD_JSON_BUILD_STRING(decision.reason_code)),
                 SD_JSON_BUILD_PAIR("reason", SD_JSON_BUILD_STRING(decision.reason)),
-                SD_JSON_BUILD_PAIR("windowSec", SD_JSON_BUILD_UNSIGNED(m->fresh_window)));
+                SD_JSON_BUILD_PAIR("windowSec", SD_JSON_BUILD_UNSIGNED(m->fresh_window)),
+                SD_JSON_BUILD_PAIR_STRING("verificationSource", verification_source));
         if (r < 0)
                 return r;
         r = sd_json_buildo(
@@ -944,6 +990,7 @@ static void query_preparing_for_sleep(Manager *m);
 static void set_preparing_for_sleep(Manager *m, int preparing) {
         m->preparing_for_sleep = preparing;
         invalidate_verification_epoch(m);
+        invalidate_login_authentications(m);
         for (TrackedSession *s = m->sessions; s; s = s->next)
                 invalidate_session_verification(s);
 }
@@ -999,6 +1046,7 @@ static void query_preparing_for_sleep(Manager *m) {
 
 static void forget_sessions(Manager *m) {
         invalidate_verification_epoch(m);
+        invalidate_login_authentications(m);
         m->session_query = sd_bus_slot_unref(m->session_query);
         m->session_retry = sd_event_source_unref(m->session_retry);
         while (m->sessions)
@@ -1295,6 +1343,160 @@ static int json_string_parameter(
         return trust_text_valid(*ret, max) ? 0 : -EINVAL;
 }
 
+#define LOGIN_AUTHENTICATION_MAX 64U
+#define LOGIN_AUTHENTICATION_AGE_USEC (120U * 1000000U)
+
+static bool login_service_allowed(const Manager *m, const char *service) {
+        const char *p = m->login_services;
+        size_t n = strlen(service);
+
+        if (!p || n == 0)
+                return false;
+
+        for (;;) {
+                size_t len;
+
+                p += strspn(p, " \t");
+                if (!*p)
+                        return false;
+                len = strcspn(p, " \t");
+                if (len == n && memcmp(p, service, n) == 0)
+                        return true;
+                p += len;
+        }
+}
+
+static void login_authentication_stop(LoginAuthentication *q) {
+        q->pending = false;
+        q->expiry = sd_event_source_unref(q->expiry);
+}
+
+static void login_authentication_free(LoginAuthentication *q) {
+        login_authentication_stop(q);
+        sd_varlink_unref(q->link);
+        free(q->user);
+        free(q->service);
+        free(q);
+}
+
+static void invalidate_login_authentications(Manager *m) {
+        for (LoginAuthentication *q = m->logins; q; q = q->next)
+                login_authentication_stop(q);
+}
+
+static int on_login_authentication_expired(sd_event_source *source, uint64_t usec, void *userdata) {
+        login_authentication_stop(userdata);
+        return 0;
+}
+
+static bool login_timestamp_valid(const RuntimeTimestamp *timestamp, const RuntimeTimestamp *now) {
+        return sd_id128_equal(timestamp->boot_id, now->boot_id) &&
+               timestamp->boottime_usec > 0 && timestamp->realtime_usec > 0 &&
+               timestamp->boottime_usec <= now->boottime_usec &&
+               timestamp->realtime_usec <= now->realtime_usec &&
+               now->boottime_usec - timestamp->boottime_usec < LOGIN_AUTHENTICATION_AGE_USEC &&
+               now->realtime_usec - timestamp->realtime_usec < LOGIN_AUTHENTICATION_AGE_USEC;
+}
+
+static int login_subject(sd_json_variant *parameters, const char **ret_user, uid_t *ret_uid) {
+        sd_json_variant *p = sd_json_variant_by_key(parameters, "uid");
+
+        if (json_string_parameter(parameters, "user", AUTH_USER_MAX, ret_user) < 0 || !**ret_user ||
+            !sd_json_variant_is_unsigned(p) || sd_json_variant_unsigned(p) > (uint64_t) (uid_t) -2)
+                return -EINVAL;
+        *ret_uid = (uid_t) sd_json_variant_unsigned(p);
+        return 0;
+}
+
+static bool login_peer_alive(int pidfd) {
+        struct pollfd pfd = { .fd = pidfd, .events = POLLIN };
+
+        return pidfd >= 0 && poll(&pfd, 1, 0) == 0;
+}
+
+static int vl_begin_login_authentication(sd_varlink *link, sd_json_variant *parameters,
+                                        sd_varlink_method_flags_t flags, void *userdata) {
+        Manager *m = manager_instance;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *empty = NULL;
+        _cleanup_free_ char *session = NULL, *class = NULL;
+        LoginAuthentication *q;
+        RuntimeTimestamp timestamp, received;
+        sd_json_variant *boottime, *realtime;
+        const char *user, *service;
+        uid_t peer, uid;
+        pid_t pid;
+        unsigned n = 0;
+        int pidfd, r;
+
+        if (sd_varlink_get_peer_uid(link, &peer) < 0 || peer != 0)
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
+        if (sd_varlink_get_peer_pid(link, &pid) < 0 || pid <= 0 ||
+            (pidfd = sd_varlink_get_peer_pidfd(link)) < 0 || !login_peer_alive(pidfd))
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        for (q = m->logins; q; q = q->next) {
+                n++;
+                if (q->link == link || (q->pending && q->pid == pid)) {
+                        login_authentication_stop(q);
+                        return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+                }
+        }
+        if (n >= LOGIN_AUTHENTICATION_MAX)
+                return -EBUSY;
+        if (login_subject(parameters, &user, &uid) < 0 ||
+            json_string_parameter(parameters, "pamService", AUTH_SERVICE_MAX, &service) < 0 || !*service)
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        boottime = sd_json_variant_by_key(parameters, "authenticationBoottimeUSec");
+        realtime = sd_json_variant_by_key(parameters, "authenticationRealtimeUSec");
+        if (!sd_json_variant_is_unsigned(boottime) || !sd_json_variant_is_unsigned(realtime))
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        r = runtime_timestamp_now(&received);
+        if (r < 0)
+                return r;
+        timestamp = (RuntimeTimestamp) {
+                .boot_id = received.boot_id,
+                .boottime_usec = sd_json_variant_unsigned(boottime),
+                .realtime_usec = sd_json_variant_unsigned(realtime),
+        };
+        if (!login_timestamp_valid(&timestamp, &received) || !verification_time_valid(m, timestamp.boottime_usec))
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        r = sd_pidfd_get_session(pidfd, &session);
+        if (r >= 0) {
+                if (sd_session_get_class(session, &class) < 0 || !streq(class, "greeter"))
+                        return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        } else if (r != -ENODATA)
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        q = calloc(1, sizeof *q);
+        if (!q)
+                return -ENOMEM;
+        q->user = strdup(user);
+        q->service = strdup(service);
+        q->uid = uid;
+        q->pid = pid;
+        q->timestamp = timestamp;
+        q->received = received;
+        q->link = sd_varlink_ref(link);
+        q->pending = true;
+        if (!q->user || !q->service) {
+                login_authentication_free(q);
+                return -ENOMEM;
+        }
+        r = sd_event_add_time(m->event, &q->expiry, CLOCK_BOOTTIME,
+                              timestamp.boottime_usec + LOGIN_AUTHENTICATION_AGE_USEC, 0,
+                              on_login_authentication_expired, q);
+        if (r < 0) {
+                login_authentication_free(q);
+                return r;
+        }
+        q->next = m->logins;
+        m->logins = q;
+        r = sd_json_variant_new_object(&empty, NULL, 0);
+        if (r < 0) {
+                login_authentication_stop(q);
+                return r;
+        }
+        return sd_varlink_reply(link, empty);
+}
+
 static void append_auth_event(Manager *m, AuthEvent *e) {
         e->next = m->events;
         m->events = e;
@@ -1317,6 +1519,91 @@ static void append_auth_event(Manager *m, AuthEvent *e) {
                 *pp = NULL;
                 m->n_events--;
         }
+}
+
+static int vl_complete_login_authentication(sd_varlink *link, sd_json_variant *parameters,
+                                           sd_varlink_method_flags_t flags, void *userdata) {
+        Manager *m = manager_instance;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *empty = NULL, *payload = NULL;
+        _cleanup_free_ char *session = NULL, *session_user = NULL, *class = NULL, *state = NULL;
+        LoginAuthentication *q;
+        RuntimeTimestamp completed;
+        TrackedSession *tracked;
+        const char *user;
+        uid_t peer, uid, session_uid;
+        pid_t pid, leader;
+        AuthEvent *e;
+        int pidfd, r;
+
+        if (sd_varlink_get_peer_uid(link, &peer) < 0 || peer != 0)
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
+        for (q = m->logins; q && q->link != link; q = q->next)
+                ;
+        if (!q || !q->pending)
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        login_authentication_stop(q);
+        r = runtime_timestamp_now(&completed);
+        if (r < 0)
+                return r;
+        if (login_subject(parameters, &user, &uid) < 0 || uid != q->uid || !streq(user, q->user) ||
+            !login_timestamp_valid(&q->timestamp, &completed) ||
+            !login_timestamp_valid(&q->received, &completed) ||
+            sd_varlink_get_peer_pid(link, &pid) < 0 || pid != q->pid ||
+            (pidfd = sd_varlink_get_peer_pidfd(link)) < 0 || !login_peer_alive(pidfd) ||
+            sd_pidfd_get_session(pidfd, &session) < 0 ||
+            sd_session_get_leader(session, &leader) < 0 || leader != pid ||
+            sd_session_get_uid(session, &session_uid) < 0 || session_uid != uid ||
+            sd_session_get_username(session, &session_user) < 0 || !streq(user, session_user) ||
+            sd_session_get_class(session, &class) < 0 || !trust_session_class_allowed(class) ||
+            sd_session_get_state(session, &state) < 0 || (!streq(state, "active") && !streq(state, "online")) ||
+            sd_session_is_remote(session) != 0 ||
+            !login_peer_alive(pidfd))
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        tracked = ensure_tracked_session(m, session);
+        if (!tracked)
+                return -ENOMEM;
+        if (tracked->login_completed || !session_accepts_verification(m, tracked, q->timestamp.boottime_usec, true))
+                return sd_varlink_error(link, "io.platformd.Trust.InvalidLoginAuthentication", NULL);
+        e = calloc(1, sizeof *e);
+        if (!e)
+                return -ENOMEM;
+        e->user = strdup(user);
+        e->service = strdup(q->service);
+        e->phase = strdup("login");
+        e->method = strdup("pam-policy");
+        e->result = strdup("success");
+        e->session = strdup(session);
+        e->uid = uid;
+        e->timestamp = q->timestamp;
+        e->qualifies_for_freshness = login_service_allowed(m, q->service);
+        if (!e->user || !e->service || !e->phase || !e->method || !e->result || !e->session) {
+                auth_event_free(e);
+                return -ENOMEM;
+        }
+        (void) sd_session_get_tty(session, &e->tty);
+        r = auth_event_to_json(e, &payload);
+        if (r >= 0)
+                r = sd_json_variant_merge_objectbo(&payload,
+                        SD_JSON_BUILD_PAIR_UNSIGNED("peerUid", peer),
+                        SD_JSON_BUILD_PAIR_UNSIGNED("peerPid", pid),
+                        SD_JSON_BUILD_PAIR_UNSIGNED("sessionLeader", leader),
+                        SD_JSON_BUILD_PAIR_UNSIGNED("receivedBoottimeUSec", q->received.boottime_usec),
+                        SD_JSON_BUILD_PAIR_UNSIGNED("receivedRealtimeUSec", q->received.realtime_usec),
+                        SD_JSON_BUILD_PAIR_UNSIGNED("completedBoottimeUSec", completed.boottime_usec),
+                        SD_JSON_BUILD_PAIR_UNSIGNED("completedRealtimeUSec", completed.realtime_usec));
+        if (r >= 0)
+                r = sd_json_variant_new_object(&empty, NULL, 0);
+        if (r < 0) {
+                auth_event_free(e);
+                return r;
+        }
+        tracked->login_completed = true;
+        if (e->qualifies_for_freshness)
+                record_session_verification(tracked, e->timestamp.boottime_usec, e->timestamp.realtime_usec, true);
+        append_auth_event(m, e);
+        record_runtime_event(m, &e->timestamp, "authentication", "io.platformd.Trust.CompleteLoginAuthentication",
+                             "declared", payload);
+        return sd_varlink_reply(link, empty);
 }
 
 static int vl_submit_auth_event(sd_varlink *link, sd_json_variant *parameters,
@@ -1401,15 +1688,12 @@ static int vl_submit_auth_event(sd_varlink *link, sd_json_variant *parameters,
                 return r;
         }
         e->qualifies_for_freshness =
-                tracked &&
                 class_eligible &&
-                m->preparing_for_sleep == 0 &&
+                session_accepts_verification(m, tracked, e->timestamp.boottime_usec, false) &&
                 trust_auth_event_qualifies(service, phase, method, result);
 
-        if (e->qualifies_for_freshness && tracked) {
-                trust_session_record_verification(&tracked->state, e->timestamp.boottime_usec,
-                                                   e->timestamp.realtime_usec);
-        }
+        if (e->qualifies_for_freshness)
+                record_session_verification(tracked, e->timestamp.boottime_usec, e->timestamp.realtime_usec, false);
         append_auth_event(m, e);
 
         if (auth_event_to_json(e, &payload) < 0 ||
@@ -1509,9 +1793,7 @@ static int vl_submit_verification_event(sd_varlink *link, sd_json_variant *param
             sd_session_is_active(session) <= 0 || sd_session_is_remote(session) != 0)
                 return sd_varlink_error(link, "io.platformd.Trust.InvalidAuthEvent", NULL);
         tracked = ensure_tracked_session(m, session);
-        if (!tracked || tracked->state.lock_state != 0 || m->preparing_for_sleep != 0 ||
-            verification_boot <= m->verification_invalidated_usec ||
-            verification_boot <= tracked->verification_invalidated_usec)
+        if (!session_accepts_verification(m, tracked, verification_boot, false))
                 return sd_varlink_error(link, "io.platformd.Trust.InvalidAuthEvent", NULL);
 
         e = calloc(1, sizeof *e);
@@ -1543,9 +1825,7 @@ static int vl_submit_verification_event(sd_varlink *link, sd_json_variant *param
                 auth_event_free(e);
                 return r;
         }
-        if (verification_boot > tracked->state.last_verification_boottime_usec) {
-                trust_session_record_verification(&tracked->state, verification_boot, verification_real);
-        }
+        record_session_verification(tracked, verification_boot, verification_real, false);
         append_auth_event(m, e);
         record_runtime_event(m, &now, "authentication", "io.platformd.Trust.SubmitVerificationEvent", "declared", payload);
         return sd_varlink_reply(link, empty);
@@ -2182,6 +2462,16 @@ static int backend_request(sd_varlink *link, sd_json_variant *parameters,
 static void on_disconnect(sd_varlink_server *server, sd_varlink *link, void *userdata) {
         Manager *m = userdata;
 
+        for (LoginAuthentication **p = &m->logins; *p;) {
+                LoginAuthentication *q = *p;
+
+                if (q->link != link) {
+                        p = &q->next;
+                        continue;
+                }
+                *p = q->next;
+                login_authentication_free(q);
+        }
         for (IdentityRequest **p = &m->identity_requests; *p;) {
                 IdentityRequest *q = *p;
 
@@ -2268,6 +2558,8 @@ static int setup_varlink(Manager *m) {
             (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.EvaluatePolicy", vl_evaluate_policy)) < 0 ||
             (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.SubmitAuthEvent", vl_submit_auth_event)) < 0 ||
             (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.SubmitVerificationEvent", vl_submit_verification_event)) < 0 ||
+            (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.BeginLoginAuthentication", vl_begin_login_authentication)) < 0 ||
+            (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.CompleteLoginAuthentication", vl_complete_login_authentication)) < 0 ||
             (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.ListAuthEvents", vl_list_auth_events)) < 0 ||
             (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.GetRuntimeLog", vl_get_runtime_log)) < 0 ||
             (r = sd_varlink_server_bind_method(m->varlink, "io.platformd.Trust.Attest", vl_attest)) < 0 ||
@@ -2320,6 +2612,7 @@ int main(int argc, char **argv) {
         manager.event = event;
         manager_instance = &manager;
 
+        manager.login_services = getenv("PLATFORMD_TRUST_LOGIN_SERVICES");
         fw = getenv("PLATFORMD_TRUST_FRESH_WINDOW_SEC");
         if (fw && *fw) {
                 char *end;
@@ -2370,6 +2663,12 @@ int main(int argc, char **argv) {
         }
         forget_sleep_state(&manager);
         forget_sessions(&manager);
+        while (manager.logins) {
+                LoginAuthentication *q = manager.logins;
+
+                manager.logins = q->next;
+                login_authentication_free(q);
+        }
         sd_event_source_unref(manager.reconnect);
         while (manager.events) {
                 AuthEvent *e = manager.events;

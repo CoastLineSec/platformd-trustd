@@ -31,6 +31,9 @@ authentication event. `SubmitVerificationEvent` records successful verification
 for an application context. Both submission methods require user ID 0, as do
 `Attest`, `GetAttestationToken`, `GetEnrollment`, and `ActivateCredential`.
 
+`BeginLoginAuthentication` and `CompleteLoginAuthentication` accept an optional
+completed-login declaration from a privileged PAM application.
+
 The interface does not carry application secrets or PAM responses.
 
 ## Evidence
@@ -83,8 +86,8 @@ cached session state; a system-bus disconnect terminates the service for automat
 restart.
 
 A new session has no verification timestamp. Creating or unlocking a session
-does not establish freshness. A successful authentication event establishes
-freshness only when all of these fields match:
+does not establish freshness. A `SubmitAuthEvent` record establishes freshness
+only when all of these fields match:
 
 | Field | Required value |
 | --- | --- |
@@ -94,8 +97,10 @@ freshness only when all of these fields match:
 | `result` | `success` |
 
 The event must name an existing eligible session owned by the declared user ID.
-The declared user name must match logind's name for that session. Verification events do
-not change lock state.
+The declared user name must match logind's name for that session. To qualify,
+the session must be known to be unlocked and the receipt time must be later
+than the last invalidation of the manager and the session. Verification events
+do not change lock state.
 
 Freshness is measured with `CLOCK_BOOTTIME`. Sleep preparation and its completion
 both clear freshness, including canceled sleep attempts. Authentication events
@@ -105,9 +110,10 @@ changes; unavailable state is retried.
 The default freshness window is 300 seconds. It may be changed with
 `$PLATFORMD_TRUST_FRESH_WINDOW_SEC` in the service environment, from 1 to 86400.
 
-The session record exposes the monotonic age and the realtime timestamp of the
-last qualifying event. `verificationSource` is `platformd-verifyd` and
-`verificationQuality` is `declared` when such an event is present.
+The session record exposes the suspend-aware age and the realtime timestamp of
+the last qualifying event. `verificationSource` is `platformd-verifyd` for a
+verification event or `pam-login` for a qualifying completed-login declaration.
+`verificationQuality` is `declared` in both cases.
 
 ## Authentication events
 
@@ -126,6 +132,89 @@ Acknowledgement records the event and freshness state; it does not wait for TPM
 measurement. TPM work is serialized in a bounded queue with a twenty-second
 overall deadline. A failed or dropped measurement marks the runtime log incomplete.
 
+## Completed login declarations
+
+An integrated PAM application may declare completed interactive login through
+two calls on one Varlink connection. This interface is optional; failure or
+unavailability must not deny an otherwise valid login. No display manager is a
+package dependency, and installation does not change PAM or login configuration.
+
+By default, completed logins are recorded for audit only. To accept login
+evidence for session freshness, set `PLATFORMD_TRUST_LOGIN_SERVICES` in the
+service environment. For example, a drop-in for `platformd-trustd.service`
+may contain:
+
+```ini
+[Service]
+Environment="PLATFORMD_TRUST_LOGIN_SERVICES=example-login example-greeter"
+```
+
+The list is empty by default. Entries are separated by spaces or tabs and
+matched exactly, including case, against the declared `pamService`. There
+is no pattern matching. List only services whose PAM policy requires the
+intended authentication. A successful PAM result alone does not identify
+the factor used. Other services produce records with
+`qualifiesForFreshness=false` and leave prior verification evidence unchanged.
+
+Update attestation verifiers before enabling login reporting on a host.
+The 0.1.8 verifier rejects the entire token if it contains a login record
+with `qualifiesForFreshness=false`. This affects tokens from the host for
+as long as the record is retained in the runtime log.
+
+Immediately after `pam_authenticate()` succeeds, the application records
+`PAM_USER`, `CLOCK_BOOTTIME`, and `CLOCK_REALTIME`. It retains the timestamps and
+the unchanged account name through account checks and credential establishment.
+Before session creation, `BeginLoginAuthentication` supplies `user`, the
+resolved `uid`, `pamService`, `authenticationBoottimeUSec`, and
+`authenticationRealtimeUSec`. Timestamps are unsigned microseconds. The daemon
+supplies the current boot ID. Both timestamps must be nonzero, not in the
+future, and less than 120 seconds old. Begin may follow account checks and an
+application's normal UID resolution; it must not replace the original
+authentication timestamps with its receipt time.
+
+After successful account checks, credential establishment, and
+`pam_open_session()`, the application calls `CompleteLoginAuthentication` with
+the same account name and UID on the same connection. This declares success of
+the configured PAM policy for the unchanged account, bound to the final session
+UID. It does not independently establish the account's UID at authentication
+time or identify a factor. Automatic and preauthenticated login paths must not
+submit these calls. A failed authentication, changed account, failed account or
+session setup, or cancellation must close the connection without completing.
+
+The peer must have user ID 0. Its PID file descriptor pins the process identity.
+An unavailable peer PID file descriptor causes rejection.
+Begin accepts a process outside logind sessions or in an inherited `greeter`
+session. Complete derives the session from the pinned peer, without accepting a
+session identifier from the caller. The process must be the session leader;
+the session user name and UID must match the declaration. Only eligible user
+classes in `active` or `online` state are accepted. If logind reports a remote
+session or cannot determine its locality, Complete rejects the declaration
+without recording a login or establishing freshness.
+
+Each connection permits one declaration. Repeating Begin cancels it. Complete
+consumes it even when rejected. Disconnect, the 120-second deadline, sleep
+state changes, and logind loss cancel pending declarations. At most 64
+declarations or consumed connection records are retained. Restart discards
+them. A session accepts only one completed login, including an audit-only
+login. Both calls reject an authentication time at or before the last
+manager invalidation, including sleep transitions and loss of logind.
+Complete also checks the session invalidation time. Locking or losing lock state
+prevents a delayed declaration from restoring earlier freshness. Initial lock
+state may still be unknown when a declaration is accepted; policies remain
+denied until logind reports it unlocked. An unsuccessful lock-state query
+invalidates the declaration's freshness. Unlocking alone never restores it.
+
+Accepted records use phase `login`, declared method `pam-policy`, and result
+`success`. For a qualifying login, the original authentication time is used
+for freshness. Completion does not reset age or replace newer verification
+evidence. The measured record binds that time, boot ID, declared account
+and service, eligibility for freshness, observed peer PID and
+session leader, and receipt and completion times. Its source is
+`io.platformd.Trust.CompleteLoginAuthentication` and its quality is `declared`.
+The privileged application remains the trust root for PAM completion. The
+daemon cannot independently distinguish a false root declaration from a valid
+one. `pam_platformd.so` session callbacks are not completed-login reports.
+
 ## Policies
 
 `verified-boot` succeeds when the current PCR 11 value matches a provisioned
@@ -133,14 +222,23 @@ local reference. It does not require a session.
 
 `fresh-user-verification` requires an existing eligible session, an available
 active state, an active session, an available lock state, an unlocked session,
-and a qualifying verification within the freshness window.
+and a qualifying verification within the freshness window. Freshness applies
+to the session, not an individual operation. An audit-only login does not
+satisfy this policy. In the absence of other qualifying evidence the result
+is `denied` with reason code `verification-missing`.
 
 `local-trusted-session` adds a local session, a verified user record, and a
 `verified-local` boot to the requirements of
 `fresh-user-verification`.
 
 Every result contains `policyId`, `sessionId`, `result`, `reasonCode`, `reason`,
-and `windowSec`. `result` is `policy-satisfied` or `denied`. `reasonCode` is a
+`windowSec`, and `verificationSource`. The source identifies the last qualifying
+session evidence (`platformd-verifyd` or `pam-login`), even if stale. It is
+empty for `verified-boot` and when no qualifying evidence is recorded. An
+older service may omit this field. The source does not indicate whether
+the policy was satisfied.
+
+`result` is `policy-satisfied` or `denied`. `reasonCode` is a
 stable machine-readable value. The currently returned reason codes are:
 
 * `boot-verified`
@@ -219,6 +317,12 @@ submission interface, not an independently authenticated executable. Lock and
 sleep records identify the corresponding logind interface. Each event's clocks
 are sampled once. For `SubmitAuthEvent`, freshness uses the receipt time.
 For `SubmitVerificationEvent`, it uses the declared verification time.
+Completed-login records retain the privileged application's original sample
+and bind the daemon's receipt and completion samples in their payload.
+Records are ordered by acceptance, not by the original authentication time.
+For completed-login records, `completedBoottimeUSec` identifies their position
+in the observed event sequence. Receipt and completion must not precede the
+original sample; completion must not precede receipt.
 
 Replay starts at `baseline`. For each event, compute `eventDigest =
 SHA256(description)` over the UTF-8 bytes of the returned JSON string, without a

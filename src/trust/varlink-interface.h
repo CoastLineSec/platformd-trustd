@@ -71,7 +71,8 @@ static SD_VARLINK_DEFINE_STRUCT_TYPE(PolicyResult,
         SD_VARLINK_DEFINE_FIELD(result, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_FIELD(reasonCode, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_FIELD(reason, SD_VARLINK_STRING, 0),
-        SD_VARLINK_DEFINE_FIELD(windowSec, SD_VARLINK_INT, 0));
+        SD_VARLINK_DEFINE_FIELD(windowSec, SD_VARLINK_INT, 0),
+        SD_VARLINK_DEFINE_FIELD(verificationSource, SD_VARLINK_STRING, 0));
 
 static SD_VARLINK_DEFINE_METHOD(EvaluatePolicy,
         SD_VARLINK_DEFINE_INPUT(policy, SD_VARLINK_STRING, 0),
@@ -118,6 +119,17 @@ static SD_VARLINK_DEFINE_METHOD(SubmitVerificationEvent,
         SD_VARLINK_DEFINE_INPUT_BY_TYPE(context, VerificationContext, 0),
         SD_VARLINK_DEFINE_INPUT(verificationBoottimeUSec, SD_VARLINK_INT, 0),
         SD_VARLINK_DEFINE_INPUT(verificationRealtimeUSec, SD_VARLINK_INT, 0));
+
+static SD_VARLINK_DEFINE_METHOD(BeginLoginAuthentication,
+        SD_VARLINK_DEFINE_INPUT(user, SD_VARLINK_STRING, 0),
+        SD_VARLINK_DEFINE_INPUT(uid, SD_VARLINK_INT, 0),
+        SD_VARLINK_DEFINE_INPUT(pamService, SD_VARLINK_STRING, 0),
+        SD_VARLINK_DEFINE_INPUT(authenticationBoottimeUSec, SD_VARLINK_INT, 0),
+        SD_VARLINK_DEFINE_INPUT(authenticationRealtimeUSec, SD_VARLINK_INT, 0));
+
+static SD_VARLINK_DEFINE_METHOD(CompleteLoginAuthentication,
+        SD_VARLINK_DEFINE_INPUT(user, SD_VARLINK_STRING, 0),
+        SD_VARLINK_DEFINE_INPUT(uid, SD_VARLINK_INT, 0));
 
 static SD_VARLINK_DEFINE_STRUCT_TYPE(RuntimeEvent,
         SD_VARLINK_DEFINE_FIELD(description, SD_VARLINK_STRING, 0),
@@ -169,6 +181,8 @@ static SD_VARLINK_DEFINE_ERROR(PermissionDenied);
 
 static SD_VARLINK_DEFINE_ERROR(InvalidAuthEvent);
 
+static SD_VARLINK_DEFINE_ERROR(InvalidLoginAuthentication);
+
 static SD_VARLINK_DEFINE_ERROR(AttestationUnsupported);
 
 static SD_VARLINK_DEFINE_ERROR(AttestationFailed);
@@ -187,6 +201,8 @@ static SD_VARLINK_DEFINE_INTERFACE(io_platformd_Trust, "io.platformd.Trust",
         &vl_method_SubmitAuthEvent,
         &vl_type_VerificationContext,
         &vl_method_SubmitVerificationEvent,
+        &vl_method_BeginLoginAuthentication,
+        &vl_method_CompleteLoginAuthentication,
         &vl_method_ListAuthEvents,
         &vl_type_RuntimeEvent,
         &vl_method_GetRuntimeLog,
@@ -198,5 +214,6 @@ static SD_VARLINK_DEFINE_INTERFACE(io_platformd_Trust, "io.platformd.Trust",
         &vl_error_UnknownPolicy,
         &vl_error_PermissionDenied,
         &vl_error_InvalidAuthEvent,
+        &vl_error_InvalidLoginAuthentication,
         &vl_error_AttestationUnsupported,
         &vl_error_AttestationFailed);

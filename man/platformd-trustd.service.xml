@@ -64,13 +64,21 @@
     A logind owner change discards cached session state and pending requests.</para>
 
     <para>New sessions have no verification timestamp. Session creation and
-    unlock notifications do not establish freshness. Freshness is established
-    only by an accepted event with <varname>pamService</varname> set to
+    unlock notifications do not establish freshness. By default, freshness
+    is established by an accepted event with <varname>pamService</varname> set to
     <literal>platformd-verify</literal>, <varname>phase</varname> set to
     <literal>verify</literal>, <varname>declaredMethod</varname> set to
     <literal>platformd-verify</literal>, and <varname>result</varname> set to
-    <literal>success</literal>. The event must name an existing eligible logind
-    session owned by the declared user ID.</para>
+    <literal>success</literal>. The event must name an existing eligible,
+    unlocked logind session owned by the declared user ID. Its timestamp
+    must be later than the last manager and session invalidations.</para>
+
+    <para><varname>$PLATFORMD_TRUST_LOGIN_SERVICES</varname> lists PAM services
+    whose completed login declarations may also establish session freshness.
+    Separate names with spaces or tabs. Matching is exact and case-sensitive.
+    The list is empty by default. Declarations for unlisted services are
+    recorded for audit only. List only services whose PAM policy requires
+    the intended authentication.</para>
 
     <para>Freshness uses <constant>CLOCK_BOOTTIME</constant> and has a default
     window of 300 seconds. Sleep preparation and its completion both clear
@@ -102,9 +110,28 @@
     active, unlocked, and owned by the declared user. Freshness is measured
     from the reported verification time rather than the time of receipt.</para>
 
-    <para>Both submission methods and the attestation methods require
-    user ID 0. Reading collected state and evaluating a
-    policy do not require privilege.</para>
+    <para><function>BeginLoginAuthentication</function> and
+    <function>CompleteLoginAuthentication</function> declare completed
+    interactive PAM login on one privileged connection. The application
+    preserves the account name and timestamps recorded immediately after
+    successful authentication. Begin precedes session creation; Complete
+    follows successful account checks, credential setup, and session opening.
+    The peer must be the actual logind session leader for the declared account
+    and user ID. Complete rejects the declaration if the session is remote
+    or its locality cannot be determined. Original timestamps must remain
+    less than 120 seconds old.
+    Both calls reject authentication at or before the last manager
+    invalidation. Complete also checks the session invalidation time.
+    Freshness is measured from authentication, not session creation.
+    Disconnect, expiry, sleep, and logind loss cancel pending declarations.
+    Automatic login must not report authentication. Records establish declared
+    PAM policy success, not factor proof. Integration is optional and must not
+    deny login when reporting fails. See
+    <filename>docs/platform-trust.md</filename> for the complete contract.</para>
+
+    <para>The submission, login, and attestation methods require user ID 0.
+    Reading collected state and evaluating a policy do not require privilege.
+    No secret or PAM response is carried by the interface.</para>
   </refsect1>
 
   <refsect1>
@@ -120,7 +147,10 @@
 
     <para>Each result includes a stable machine-readable reason code and a
     descriptive reason. The result is <literal>policy-satisfied</literal> or
-    <literal>denied</literal>.</para>
+    <literal>denied</literal>. <varname>verificationSource</varname> identifies
+    the last qualifying session evidence as <literal>platformd-verifyd</literal>
+    or <literal>pam-login</literal>, even if stale. It is empty for
+    <literal>verified-boot</literal> or if no such evidence is recorded.</para>
   </refsect1>
 
   <refsect1>

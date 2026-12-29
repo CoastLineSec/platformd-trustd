@@ -518,7 +518,7 @@ static int authentication_payload(sd_json_variant *payload, bool login, uint64_t
 
                 if (!streq(string_field(payload, "phase"), "login") ||
                     !streq(string_field(payload, "declaredMethod"), "pam-policy") ||
-                    !streq(string_field(payload, "result"), "success") || !qualifies ||
+                    !streq(string_field(payload, "result"), "success") ||
                     !unsigned_field(payload, "peerPid", &pid) || pid == 0 || pid > INT32_MAX ||
                     !unsigned_field(payload, "sessionLeader", &leader) || leader != pid ||
                     !unsigned_field(payload, "receivedBoottimeUSec", &received_boot) ||

@@ -95,6 +95,7 @@ typedef enum Fault {
         VALID_VERIFY_SUCCESS,
         VALID_VERIFY_FAILURE,
         VALID_LOGIN,
+        VALID_AUDIT_LOGIN,
         VALID_DELAYED_LOGIN,
         VALID_SLEEP,
         VALID_UNSAFE_CLOCK,
@@ -298,7 +299,7 @@ static char *record(unsigned index, Fault fault, const FixtureRequest *request) 
         uint64_t boottime = index + 1;
         const char *boot_id = "0123456789abcdef0123456789abcdef";
         const char *type = "lock-state", *source = "org.freedesktop.login1.Session.LockedHint", *quality = "observed";
-        bool login = fault == VALID_LOGIN || (fault == VALID_DELAYED_LOGIN && index == 1) ||
+        bool login = fault == VALID_LOGIN || fault == VALID_AUDIT_LOGIN || (fault == VALID_DELAYED_LOGIN && index == 1) ||
                      (fault >= FAULT_LOGIN_LEADER && fault <= FAULT_LOGIN_RESULT);
         bool context = fault == VALID_CONTEXT || (fault >= FAULT_CONTEXT_CHALLENGE && fault <= FAULT_CONTEXT_FRESHNESS);
         bool authentication = login || context || fault == VALID_VERIFY_SUCCESS || fault == VALID_VERIFY_FAILURE ||
@@ -329,7 +330,8 @@ static char *record(unsigned index, Fault fault, const FixtureRequest *request) 
                                      SD_JSON_BUILD_PAIR_STRING("result", fault == VALID_VERIFY_FAILURE || fault == FAULT_LOGIN_RESULT ?
                                                               "failure" : "success"),
                                      SD_JSON_BUILD_PAIR_STRING("sessionId", request->session),
-                                     SD_JSON_BUILD_PAIR_BOOLEAN("qualifiesForFreshness", fault != VALID_VERIFY_FAILURE),
+                                     SD_JSON_BUILD_PAIR_BOOLEAN("qualifiesForFreshness",
+                                                                fault != VALID_VERIFY_FAILURE && fault != VALID_AUDIT_LOGIN),
                                      SD_JSON_BUILD_PAIR_UNSIGNED("realtimeUSec", fault == FAULT_AUTH_TIMESTAMP ? 0 : 1000000 + index),
                                      SD_JSON_BUILD_PAIR_STRING("evidenceQuality", fault == FAULT_AUTH_QUALITY ? "verified" : "declared"),
                                      SD_JSON_BUILD_PAIR_UNSIGNED("peerUid", fault == FAULT_AUTH_PEER ? 1000 : 0)) >= 0);
@@ -640,7 +642,7 @@ static sd_json_variant *accepted(const Fixture *f, unsigned n_events) {
 
 static void test_positive(EVP_PKEY *key) {
         static const Fault variants[] = {
-                VALID_VERIFY_SUCCESS, VALID_VERIFY_FAILURE, VALID_LOGIN, VALID_DELAYED_LOGIN,
+                VALID_VERIFY_SUCCESS, VALID_VERIFY_FAILURE, VALID_LOGIN, VALID_AUDIT_LOGIN, VALID_DELAYED_LOGIN,
                 VALID_SLEEP, VALID_UNSAFE_CLOCK, VALID_NV_UNWRITTEN, VALID_CONTEXT,
         };
 

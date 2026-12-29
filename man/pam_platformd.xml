@@ -46,9 +46,9 @@
     of submission failure.</para>
 
     <para>A submitted session record is declared audit evidence. It does not
-    establish verification freshness. Freshness is accepted only from a
-    successful <literal>platformd-verify</literal> verification event submitted
-    for the same logind session.</para>
+    establish verification freshness. Successful
+    <literal>platformd-verify</literal> verification events and completed-login
+    declarations use separate interfaces.</para>
 
     <para>When used as an <option>auth</option> or <option>account</option>
     module with <option>policy=</option>, it evaluates the named policy. An

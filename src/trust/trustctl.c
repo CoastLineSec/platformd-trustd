@@ -198,6 +198,8 @@ static int cmd_explain(const char *policy, const char *session) {
         printf("result:    %s\n", jstr(r, "result"));
         printf("code:      %s\n", jstr(r, "reasonCode"));
         printf("reason:    %s\n", jstr(r, "reason"));
+        if (*jstr(r, "verificationSource"))
+                printf("source:    %s\n", jstr(r, "verificationSource"));
         printf("window:    %" PRIu64 "s\n", juint(r, "windowSec"));
         /* A satisfied policy is the only successful result. */
         return streq(jstr(r, "result"), "policy-satisfied") ? EXIT_SUCCESS : EXIT_FAILURE;
