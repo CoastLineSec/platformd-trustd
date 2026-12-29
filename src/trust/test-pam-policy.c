@@ -14,6 +14,8 @@
 #include <systemd/sd-json.h>
 #include <systemd/sd-login.h>
 
+#include "test-json.h"
+
 #define streq(a, b) (strcmp((a), (b)) == 0)
 #define _cleanup_(f) __attribute__((cleanup(f)))
 
@@ -203,7 +205,7 @@ static sd_json_variant *parse(const char *text) {
         return v;
 }
 
-static void duplicate_field(sd_json_variant **object, const char *field) {
+static bool duplicate_field(sd_json_variant **object, const char *field) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *key = NULL;
         sd_json_variant *elements[32], *copy = NULL;
         size_t n;
@@ -216,9 +218,12 @@ static void duplicate_field(sd_json_variant **object, const char *field) {
         elements[n++] = key;
         elements[n++] = sd_json_variant_by_key(*object, field);
         assert(elements[n - 1]);
-        assert(sd_json_variant_new_object(&copy, elements, n) >= 0);
+        if (!duplicate_key_accepted(sd_json_variant_new_object(&copy, elements, n)))
+                return false;
+
         sd_json_variant_unref(*object);
         *object = copy;
+        return true;
 }
 
 static void test_result_fields(const char *policy) {
@@ -264,9 +269,10 @@ static void test_result_fields(const char *policy) {
 
                 record = sd_json_variant_unref(record);
                 record = record_new();
-                duplicate_field(&record, fields[i]);
-                reply_set_record(record);
-                expect_gate("duplicate result field", false, 1);
+                if (duplicate_field(&record, fields[i])) {
+                        reply_set_record(record);
+                        expect_gate("duplicate result field", false, 1);
+                }
         }
 
         static const struct {
@@ -345,19 +351,20 @@ static void test_envelope(void) {
         expect_gate("malformed continuation", false, 1);
 
         assert(sd_json_variant_set_field_boolean(&fixture.reply, "continues", false) >= 0);
-        duplicate_field(&fixture.reply, "continues");
-        expect_gate("duplicate continuation", false, 1);
+        if (duplicate_field(&fixture.reply, "continues"))
+                expect_gate("duplicate continuation", false, 1);
 
         fixture_reset("verified-boot");
-        duplicate_field(&fixture.reply, "parameters");
-        expect_gate("duplicate parameters", false, 1);
+        if (duplicate_field(&fixture.reply, "parameters"))
+                expect_gate("duplicate parameters", false, 1);
 
         fixture_reset("verified-boot");
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *parameters =
                 sd_json_variant_ref(sd_json_variant_by_key(fixture.reply, "parameters"));
-        duplicate_field(&parameters, "result");
-        assert(sd_json_variant_set_field(&fixture.reply, "parameters", parameters) >= 0);
-        expect_gate("duplicate result", false, 1);
+        if (duplicate_field(&parameters, "result")) {
+                assert(sd_json_variant_set_field(&fixture.reply, "parameters", parameters) >= 0);
+                expect_gate("duplicate result", false, 1);
+        }
 
         fixture_reset("verified-boot");
         fixture.transport_error = -ETIMEDOUT;

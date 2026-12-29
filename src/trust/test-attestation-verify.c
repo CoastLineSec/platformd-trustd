@@ -18,6 +18,7 @@
 #include <openssl/pem.h>
 
 #include "attestation-verify.h"
+#include "test-json.h"
 
 typedef struct Buffer {
         uint8_t data[4096];
@@ -365,11 +366,6 @@ static char *record(unsigned index, Fault fault, const FixtureRequest *request) 
                                                                       request->operation)) >= 0);
                         if (fault == FAULT_CONTEXT_EXTRA)
                                 assert(sd_json_variant_set_field_string(&value, "extra", "") >= 0);
-                        if (fault == FAULT_CONTEXT_DUPLICATE) {
-                                value = sd_json_variant_unref(value);
-                                assert(sd_json_parse("{\"challengeHex\":\"\",\"challengeHex\":\"\",\"audience\":\"x\",\"operationDigestHex\":\"\"}",
-                                                     0, &value, NULL, NULL) >= 0);
-                        }
                         assert(sd_json_variant_set_field(&payload, "context", value) >= 0);
                         sd_json_variant_unref(value);
                         assert(sd_json_variant_set_field_string(&payload, "tty", fault == FAULT_CONTEXT_TTY ? "tty1" : "") >= 0);
@@ -418,6 +414,15 @@ static char *record(unsigned index, Fault fault, const FixtureRequest *request) 
                 assert(copy);
                 memcpy(copy, text, n - 1);
                 strcpy(copy + n - 1, ",\"type\":\"lock-state\"}");
+                free(text);
+                text = copy;
+        } else if (fault == FAULT_CONTEXT_DUPLICATE) {
+                const char *p = strstr(text, "\"challengeHex\":");
+                char *copy;
+
+                assert(p);
+                assert(asprintf(&copy, "%.*s\"challengeHex\":\"%s\",%s",
+                                (int) (p - text), text, request->challenge, p) >= 0);
                 free(text);
                 text = copy;
         } else if (fault == FAULT_RECORD_ENCODING)
@@ -671,6 +676,15 @@ static void test_signed_invalid(EVP_PKEY *key) {
                 if (r >= 0)
                         fprintf(stderr, "Accepted invalid signed fixture: %u\n", (unsigned) fault);
                 assert(r < 0 && !report);
+                if (fault == FAULT_RECORD_DUPLICATE || fault == FAULT_CONTEXT_DUPLICATE) {
+                        const char *text = sd_json_variant_string(at(f.token, "measurements/2/events/0/description"));
+                        sd_json_variant *v = NULL;
+                        bool parsed = parse_duplicate_key(text, &v);
+
+                        assert(r == (parsed ? -EBADMSG : -ENOTUNIQ));
+                        sd_json_variant_unref(v);
+                } else
+                        assert(r != -ENOTUNIQ);
                 rejected_tokens++;
                 fixture_done(&f);
         }
@@ -835,15 +849,16 @@ static void test_json_bounds(EVP_PKEY *key) {
         assert(copy);
         memcpy(copy, text, n - 1);
         strcpy(copy + n - 1, ",\"nonceHex\":\"00\"}");
-        assert(sd_json_parse(copy, 0, &duplicate, NULL, NULL) >= 0);
-        rejected(duplicate, f.ak, f.nonce);
-        sd_json_variant_unref(duplicate);
+        if (parse_duplicate_key(copy, &duplicate)) {
+                rejected(duplicate, f.ak, f.nonce);
+                duplicate = sd_json_variant_unref(duplicate);
+        }
         free(copy);
         free(text);
-        assert(sd_json_parse("{\"secureBoot\":\"enabled\",\"secureBoot\":\"disabled\"}",
-                             0, &duplicate, NULL, NULL) >= 0);
-        rejected_value(&f, "localAssertions", duplicate);
-        sd_json_variant_unref(duplicate);
+        if (parse_duplicate_key("{\"secureBoot\":\"enabled\",\"secureBoot\":\"disabled\"}", &duplicate)) {
+                rejected_value(&f, "localAssertions", duplicate);
+                sd_json_variant_unref(duplicate);
+        }
         large = malloc(8194);
         assert(large);
         memset(large, 'x', 8193);
@@ -1103,19 +1118,21 @@ static void test_request_fixture(EVP_PKEY *key) {
         assert(!request_parse(context, &request));
         assert(sd_json_variant_format(value, 0, &text) >= 0);
         assert(asprintf(&duplicate, "%.*s,\"uid\":42}", (int) strlen(text) - 1, text) >= 0);
-        assert(sd_json_parse(duplicate, 0, &copy, NULL, NULL) >= 0);
-        assert(!request_parse(copy, &request));
-        copy = sd_json_variant_unref(copy);
+        if (parse_duplicate_key(duplicate, &copy)) {
+                assert(!request_parse(copy, &request));
+                copy = sd_json_variant_unref(copy);
+        }
         free(duplicate);
         free(text);
         text = NULL;
         assert(sd_json_variant_format(context, 0, &text) >= 0);
         assert(asprintf(&duplicate, "%.*s,\"audience\":\"https://verifier.example\"}", (int) strlen(text) - 1, text) >= 0);
-        assert(sd_json_parse(duplicate, 0, &copy, NULL, NULL) >= 0);
-        assert(sd_json_variant_set_field(&value, "context", copy) >= 0);
-        assert(!request_parse(value, &request));
-        assert(sd_json_variant_set_field(&value, "context", context) >= 0);
-        copy = sd_json_variant_unref(copy);
+        if (parse_duplicate_key(duplicate, &copy)) {
+                assert(sd_json_variant_set_field(&value, "context", copy) >= 0);
+                assert(!request_parse(value, &request));
+                assert(sd_json_variant_set_field(&value, "context", context) >= 0);
+                copy = sd_json_variant_unref(copy);
+        }
         free(duplicate);
         free(text);
         copy = sd_json_variant_ref(value);

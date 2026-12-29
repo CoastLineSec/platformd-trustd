@@ -14,6 +14,7 @@
 
 #include "attestation-appraise.h"
 #include "attestation-request.h"
+#include "test-json.h"
 
 #define PHASE "enter-initrd:leave-initrd:sysinit:ready"
 #define CHALLENGE "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
@@ -150,8 +151,6 @@ static void test_schema(const Fixture *f, sd_json_variant *reference) {
                 "{\"uid\":1000,\"context\":" CONTEXT "}",
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\"}",
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":" CONTEXT ",\"approved\":true}",
-                "{\"uid\":1000,\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":" CONTEXT "}",
-                "{\"uid\":1000,\"uid\":1000,\"context\":" CONTEXT "}",
                 "{\"uid\":null,\"sessionId\":\"fixture-session\",\"context\":" CONTEXT "}",
                 "{\"uid\":false,\"sessionId\":\"fixture-session\",\"context\":" CONTEXT "}",
                 "{\"uid\":1000.0,\"sessionId\":\"fixture-session\",\"context\":" CONTEXT "}",
@@ -168,9 +167,13 @@ static void test_schema(const Fixture *f, sd_json_variant *reference) {
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":null}",
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":[]}",
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":{}}",
+                "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":{\"challengeHex\":\"" CHALLENGE "\",\"audience\":\"" AUDIENCE "\",\"operationDigestHex\":\"" OPERATION "\",\"verified\":true}}",
+        };
+        static const char *const duplicates[] = {
+                "{\"uid\":1000,\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":" CONTEXT "}",
+                "{\"uid\":1000,\"uid\":1000,\"context\":" CONTEXT "}",
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":{\"challengeHex\":\"" CHALLENGE "\",\"challengeHex\":\"" CHALLENGE "\",\"operationDigestHex\":\"" OPERATION "\"}}",
                 "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":{\"challengeHex\":\"" CHALLENGE "\",\"audience\":\"" AUDIENCE "\",\"audience\":\"" AUDIENCE "\",\"operationDigestHex\":\"" OPERATION "\"}}",
-                "{\"uid\":1000,\"sessionId\":\"fixture-session\",\"context\":{\"challengeHex\":\"" CHALLENGE "\",\"audience\":\"" AUDIENCE "\",\"operationDigestHex\":\"" OPERATION "\",\"verified\":true}}",
         };
 
         rejected(f, NULL, reference);
@@ -179,6 +182,14 @@ static void test_schema(const Fixture *f, sd_json_variant *reference) {
 
                 rejected(f, request, reference);
                 sd_json_variant_unref(request);
+        }
+        for (size_t i = 0; i < sizeof duplicates / sizeof duplicates[0]; i++) {
+                sd_json_variant *request = NULL;
+
+                if (parse_duplicate_key(duplicates[i], &request)) {
+                        rejected(f, request, reference);
+                        sd_json_variant_unref(request);
+                }
         }
 }
 

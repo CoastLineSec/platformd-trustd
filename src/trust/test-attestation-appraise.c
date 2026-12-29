@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "attestation-appraise.h"
+#include "test-json.h"
 
 #define PHASE "enter-initrd:leave-initrd:sysinit:ready"
 
@@ -188,16 +189,27 @@ static void test_candidates(const Fixture *f) {
         sd_json_variant_unref(reference);
 }
 
+static void test_schema_case(const Fixture *f, const char *format, bool duplicate) {
+        sd_json_variant *reference = NULL;
+        char text[512];
+        int n, r;
+
+        n = snprintf(text, sizeof text, format, f->pcr11);
+        assert(n > 0 && (size_t) n < sizeof text);
+        r = sd_json_parse(text, 0, &reference, NULL, NULL);
+        if (duplicate && !duplicate_key_accepted(r))
+                return;
+        assert(r >= 0);
+        rejected(f, reference, PHASE);
+        sd_json_variant_unref(reference);
+}
+
 static void test_schema(const Fixture *f) {
         static const char *const malformed[] = {
                 "null", "false", "[]", "{}", "{\"sha256\":null}", "{\"sha256\":{}}", "{\"sha256\":[]}",
                 "{\"sha256\":[null]}", "{\"sha256\":[[]]}", "{\"sha256\":[{}]}",
                 "{\"sha1\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\"}]}",
                 "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\"}],\"sha1\":[]}",
-                "{\"sha256\":[],\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\"}]}",
-                "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"pcr\":11,\"hash\":\"%s\"}]}",
-                "{\"sha256\":[{\"phase\":\"" PHASE "\",\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\"}]}",
-                "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\",\"hash\":\"00\"}]}",
                 "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\",\"approved\":true}]}",
                 "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11.0,\"hash\":\"%s\"}]}",
                 "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":\"11\",\"hash\":\"%s\"}]}",
@@ -213,19 +225,18 @@ static void test_schema(const Fixture *f) {
                 "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"\"}]}",
                 "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"0x%s\"}]}",
         };
+        static const char *const duplicates[] = {
+                "{\"sha256\":[],\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\"}]}",
+                "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"pcr\":11,\"hash\":\"%s\"}]}",
+                "{\"sha256\":[{\"phase\":\"" PHASE "\",\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\"}]}",
+                "{\"sha256\":[{\"phase\":\"" PHASE "\",\"pcr\":11,\"hash\":\"%s\",\"hash\":\"00\"}]}",
+        };
 
         rejected(f, NULL, PHASE);
-        for (size_t i = 0; i < sizeof malformed / sizeof malformed[0]; i++) {
-                sd_json_variant *reference = NULL;
-                char text[512];
-                int n;
-
-                n = snprintf(text, sizeof text, malformed[i], f->pcr11);
-                assert(n > 0 && (size_t) n < sizeof text);
-                assert(sd_json_parse(text, 0, &reference, NULL, NULL) >= 0);
-                rejected(f, reference, PHASE);
-                sd_json_variant_unref(reference);
-        }
+        for (size_t i = 0; i < sizeof malformed / sizeof malformed[0]; i++)
+                test_schema_case(f, malformed[i], false);
+        for (size_t i = 0; i < sizeof duplicates / sizeof duplicates[0]; i++)
+                test_schema_case(f, duplicates[i], true);
 }
 
 static void test_bounds(const Fixture *f) {
