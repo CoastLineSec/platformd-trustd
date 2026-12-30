@@ -85,6 +85,17 @@ static int call(sd_varlink *link, const char *method, sd_json_variant *params, s
                 return r;
         }
         if (err) {
+                if (streq(err, "io.platformd.Trust.PermissionDenied")) {
+                        if (streq(method, "io.platformd.Trust.GetRuntimeLog"))
+                                fprintf(stderr, "trustctl: Permission denied: reading the runtime log requires UID 0.\n");
+                        else
+                                fprintf(stderr, "trustctl: Permission denied: %s\n", method);
+                        return -EACCES;
+                }
+                if (streq(err, "io.platformd.Trust.NoSuchSession")) {
+                        fprintf(stderr, "trustctl: Session not found.\n");
+                        return -ENXIO;
+                }
                 fprintf(stderr, "trustctl: %s\n", err);
                 return -EIO;
         }
@@ -133,13 +144,17 @@ static int cmd_status(void) {
         printf("  measured:  boot PCRs %s\n", jbool(boot, "measuredBootAvailable") ? "available" : "unavailable");
         printf("  evidence:  %s\n", jstr(boot, "evidenceQuality"));
 
-        if (sd_pid_get_session(0, &mysession) >= 0 &&
-            sd_json_buildo(&params, SD_JSON_BUILD_PAIR("sessionId", SD_JSON_BUILD_STRING(mysession))) >= 0 &&
-            call(link, "io.platformd.Trust.GetSessionTrust", params, &sess) == 0) {
-                printf("\n");
-                print_session(mysession, sd_json_variant_by_key(sess, "session"));
-        } else
+        if (sd_pid_get_session(0, &mysession) < 0) {
                 printf("\nSession:     none; this process is not in a logind session\n");
+                return EXIT_SUCCESS;
+        }
+        if (sd_json_buildo(&params, SD_JSON_BUILD_PAIR_STRING("sessionId", mysession)) < 0)
+                return EXIT_FAILURE;
+        int r = call(link, "io.platformd.Trust.GetSessionTrust", params, &sess);
+        if (r < 0)
+                return r == -ENXIO ? EXIT_SUCCESS : EXIT_FAILURE;
+        printf("\n");
+        print_session(mysession, sd_json_variant_by_key(sess, "session"));
         return EXIT_SUCCESS;
 }
 
@@ -1134,11 +1149,11 @@ static void usage(void) {
                "  trustctl request-cancel KEY --state-dir=DIR --request-id=HEX\n"
                "  trustctl request-complete KEY --state-dir=DIR --request-id=HEX --token=FILE --reference=FILE --phase=STRING --allow-root-declared-authentication\n"
                "  trustctl activate-credential <cred> <secret>  Answer a MakeCredential challenge\n"
-               "  trustctl list-sessions            All tracked logind sessions\n"
+               "  trustctl list-sessions            Visible logind sessions\n"
                "  trustctl session <id>             One session's trust record\n"
                "  trustctl explain <policy> [id]    Evaluate a named policy (id for session policies)\n"
                "  trustctl events                   Recent authentication events\n"
-               "  trustctl runtime-log              Runtime auth measurement log (extend-only NV)\n"
+               "  trustctl runtime-log              Runtime auth measurement log (UID 0 only)\n"
                "  trustctl provision <uki> [id]     Record one boot-entry reference\n"
                "  trustctl remove-boot-reference <id>  Remove one boot-entry reference\n");
 }

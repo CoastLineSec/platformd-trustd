@@ -16,23 +16,27 @@ The system service listens on
 `/run/platformd-trustd/io.platformd.Trust`. The socket implements the
 [`io.platformd.Trust`](../src/trust/io.platformd.Trust.varlink) Varlink interface.
 
-The following methods read collected state:
+The service obtains the caller's UID from the Varlink connection. UID 0
+may read all records. The following rules apply to other callers:
 
-* `GetBootEvidence`
-* `GetMeasuredBoot`
-* `ListSessions`
-* `GetSessionTrust`
-* `GetUserIdentity`
-* `ListAuthEvents`
-* `GetRuntimeLog`
+* `GetBootEvidence` returns boot and operating system information.
+  `GetMeasuredBoot` returns PCR values and the availability of the boot
+  log, not the log itself. Neither method returns user records.
+* `ListSessions` and `ListAuthEvents` return only the caller's records.
+* `GetSessionTrust` returns `NoSuchSession` for a session of another user.
+  `EvaluatePolicy` treats such a session as absent. The `verified-boot`
+  policy evaluates boot evidence independently of the session.
+* `GetUserIdentity` returns `PermissionDenied` for any other UID.
+* `GetRuntimeLog` returns `PermissionDenied`. The log contains records for
+  all users. Omitting or redacting individual records would prevent replay.
 
-`EvaluatePolicy` evaluates a named policy. `SubmitAuthEvent` records an
-authentication event. `SubmitVerificationEvent` records successful verification
+`SubmitAuthEvent` records an authentication event.
+`SubmitVerificationEvent` records successful verification
 for an application context. Both submission methods require user ID 0, as do
 `Attest`, `GetAttestationToken`, `GetEnrollment`, and `ActivateCredential`.
 
 `BeginLoginAuthentication` and `CompleteLoginAuthentication` accept an optional
-completed-login declaration from a privileged PAM application.
+completed-login declaration from a PAM application running as UID 0.
 
 The interface does not carry application secrets or PAM responses.
 

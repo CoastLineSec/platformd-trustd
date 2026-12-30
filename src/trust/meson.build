@@ -109,6 +109,16 @@ test('integration', find_program('sh'),
      args : [meson.current_source_dir() / 'test-integration.sh', test_trustd, trustctl],
      timeout : 60)
 
+test_access = executable('test-access',
+        'test-access.c', 'test-session.c', 'attest-stub.c', 'runtime-event.c', 'trust-util.c', 'verify.c', 'worker.c',
+        dependencies : [libsystemd, libcrypto],
+        c_args : '-DTRUSTD_TESTING',
+        link_args : test_session_link_args + ['-Wl,--wrap=sd_varlink_get_peer_uid'])
+test('access', find_program('sh'),
+     args : [meson.current_source_dir() / 'test-env.sh', find_program('python3').full_path(), '-I', '-B',
+             meson.current_source_dir() / 'test-access.py', test_access, trustctl],
+     timeout : 60)
+
 test('environment', find_program('sh'),
      args : [meson.current_source_dir() / 'test-environment.sh', test_trustd, trustctl],
      timeout : 60)

@@ -129,8 +129,17 @@
     deny login when reporting fails. See
     <filename>docs/platform-trust.md</filename> for the complete contract.</para>
 
-    <para>The submission, login, and attestation methods require user ID 0.
-    Reading collected state and evaluating a policy do not require privilege.
+    <para>Access is determined by the peer user ID on the Varlink connection.
+    All callers may read boot evidence. <function>ListSessions</function> and
+    <function>ListAuthEvents</function> list only the caller's records unless
+    the caller has user ID 0. The same restriction applies to
+    <function>GetSessionTrust</function> and <function>EvaluatePolicy</function>.
+    For unprivileged callers a session of another user is treated as absent.
+    <function>GetUserIdentity</function> returns <constant>PermissionDenied</constant>
+    if an unprivileged caller specifies a different user ID.</para>
+
+    <para>User ID 0 may read all records. <function>GetRuntimeLog</function>
+    requires user ID 0, as do the submission, login, and attestation methods.
     No secret or PAM response is carried by the interface.</para>
   </refsect1>
 

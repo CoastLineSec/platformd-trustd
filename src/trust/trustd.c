@@ -141,7 +141,6 @@ typedef struct Manager {
 
 static Manager *manager_instance;
 
-static int identity_request(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_t method);
 static int runtime_event_queue(Manager *m, const char *record, uint64_t realtime_usec,
                                bool lock, sd_json_variant *verification);
 static int backend_reply(sd_varlink *link, sd_json_variant *parameters);
@@ -721,6 +720,20 @@ static int identity_read(uid_t uid, sd_json_variant **ret) {
                              SD_JSON_BUILD_PAIR_STRING("signingKey", key ?: ""));
 }
 
+static bool peer_can_read_uid(uid_t peer, uid_t uid) {
+        return peer == 0 || peer == uid;
+}
+
+static bool session_is_visible(const char *id, uid_t peer, uid_t *ret_uid) {
+        uid_t uid;
+
+        if (!*id || sd_session_get_uid(id, &uid) < 0 || !peer_can_read_uid(peer, uid))
+                return false;
+
+        *ret_uid = uid;
+        return true;
+}
+
 static int identity_run(void *userdata, sd_json_variant **ret) {
         IdentityRequest *q = userdata;
         sd_json_variant *p = sd_json_variant_by_key(q->parameters, "uid");
@@ -735,14 +748,18 @@ static int identity_run(void *userdata, sd_json_variant **ret) {
                 record = sd_json_variant_unref(record);
         }
         if (sd_json_variant_is_unsigned(p)) {
-                r = identity_read((uid_t) sd_json_variant_unsigned(p), &record);
+                uid_t uid = (uid_t) sd_json_variant_unsigned(p);
+
+                if (!peer_can_read_uid(q->peer, uid))
+                        return -EACCES;
+                r = identity_read(uid, &record);
                 return r < 0 ? r : sd_json_variant_append_array(ret, record);
         }
         p = sd_json_variant_by_key(q->parameters, "sessionId");
         if (sd_json_variant_is_string(p)) {
                 uid_t uid;
 
-                if (sd_session_get_uid(sd_json_variant_string(p), &uid) < 0)
+                if (!session_is_visible(sd_json_variant_string(p), q->peer, &uid))
                         return *ret ? 0 : sd_json_variant_new_array(ret, NULL, 0);
                 r = identity_read(uid, &record);
                 return r < 0 ? r : sd_json_variant_append_array(ret, record);
@@ -750,13 +767,13 @@ static int identity_run(void *userdata, sd_json_variant **ret) {
         n = sd_get_sessions(&sessions);
         if (n < 0)
                 return n;
-        r = n > 256 ? -E2BIG : sd_json_variant_new_array(ret, NULL, 0);
+        r = sd_json_variant_new_array(ret, NULL, 0);
         for (int i = 0; i < n; i++) {
                 uid_t uid;
 
-                if (r >= 0 && sd_session_get_uid(sessions[i], &uid) >= 0) {
+                if (r >= 0 && session_is_visible(sessions[i], q->peer, &uid)) {
                         record = sd_json_variant_unref(record);
-                        r = identity_read(uid, &record);
+                        r = sd_json_variant_elements(*ret) >= 256 ? -E2BIG : identity_read(uid, &record);
                         if (r >= 0)
                                 r = sd_json_variant_append_array(ret, record);
                 }
@@ -797,15 +814,12 @@ static void identity_done(int error, sd_json_variant *result, void *userdata) {
         identity_free(q);
 }
 
-static int identity_request(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_t method) {
+static int identity_request(sd_varlink *link, uid_t peer, sd_json_variant *parameters, sd_varlink_method_t method) {
         Manager *m = manager_instance;
         IdentityRequest *q;
-        uid_t peer;
         unsigned total = 0, owned = 0;
         int r;
 
-        if (sd_varlink_get_peer_uid(link, &peer) < 0)
-                return -EIO;
         for (q = m->identity_requests; q; q = q->next) {
                 total++;
                 owned += q->peer == peer;
@@ -831,15 +845,13 @@ static int identity_request(sd_varlink *link, sd_json_variant *parameters, sd_va
 
 /* --- session records --------------------------------------------------------- */
 
-static int session_to_json(Manager *m, const char *id, sd_json_variant **ret) {
+static int session_to_json(Manager *m, const char *id, uid_t uid, sd_json_variant **ret) {
         _cleanup_free_ char *seat = NULL, *type = NULL, *class = NULL, *state = NULL, *tty = NULL;
         TrackedSession *t = find_tracked(m, id);
         const char *lock_state, *verification_quality, *verification_source;
-        uid_t uid = 0;
         pid_t leader = 0;
         int active, remote;
 
-        (void) sd_session_get_uid(id, &uid);
         (void) sd_session_get_seat(id, &seat);
         (void) sd_session_get_type(id, &type);
         (void) sd_session_get_class(id, &class);
@@ -886,16 +898,24 @@ static int vl_list_sessions(sd_varlink *link, sd_json_variant *parameters,
                             sd_varlink_method_flags_t flags, void *userdata) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *arr = NULL, *result = NULL;
         char **ids = NULL;
+        uid_t peer;
         int n, r = 0;
 
+        if (sd_varlink_get_peer_uid(link, &peer) < 0)
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
         if (!manager_instance->identities)
-                return identity_request(link, parameters, vl_list_sessions);
+                return identity_request(link, peer, parameters, vl_list_sessions);
         n = sd_get_sessions(&ids);
         if (n < 0)
                 return n;
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n && r >= 0; i++) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *s = NULL;
-                if (r == 0 && (r = session_to_json(manager_instance, ids[i], &s)) >= 0)
+                uid_t uid;
+
+                if (!session_is_visible(ids[i], peer, &uid))
+                        continue;
+                r = session_to_json(manager_instance, ids[i], uid, &s);
+                if (r >= 0)
                         r = sd_json_variant_append_array(&arr, s);
         }
         for (int i = 0; i < n; i++)
@@ -917,7 +937,7 @@ static int vl_get_session_trust(sd_varlink *link, sd_json_variant *parameters,
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *s = NULL, *result = NULL;
         sd_json_variant *p;
         const char *sid = NULL;
-        uid_t uid;
+        uid_t peer, uid;
         int r;
 
         p = sd_json_variant_by_key(parameters, "sessionId");
@@ -925,12 +945,14 @@ static int vl_get_session_trust(sd_varlink *link, sd_json_variant *parameters,
                 sid = sd_json_variant_string(p);
         if (!sid || !*sid)
                 return sd_varlink_error_invalid_parameter_name(link, "sessionId");
-        if (sd_session_get_uid(sid, &uid) < 0)
+        if (sd_varlink_get_peer_uid(link, &peer) < 0)
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
+        if (!session_is_visible(sid, peer, &uid))
                 return sd_varlink_error(link, "io.platformd.Trust.NoSuchSession", NULL);
 
         if (!manager_instance->identities)
-                return identity_request(link, parameters, vl_get_session_trust);
-        if ((r = session_to_json(manager_instance, sid, &s)) < 0)
+                return identity_request(link, peer, parameters, vl_get_session_trust);
+        if ((r = session_to_json(manager_instance, sid, uid, &s)) < 0)
                 return r;
         r = sd_json_buildo(&result, SD_JSON_BUILD_PAIR("session", SD_JSON_BUILD_VARIANT(s)));
         if (r < 0)
@@ -945,7 +967,7 @@ static int vl_get_user_identity(sd_varlink *link, sd_json_variant *parameters,
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *result = NULL;
         _cleanup_free_ char *source = NULL, *key = NULL;
         sd_json_variant *p;
-        uid_t uid;
+        uid_t peer, uid;
         bool verified = false;
         int r;
 
@@ -954,8 +976,10 @@ static int vl_get_user_identity(sd_varlink *link, sd_json_variant *parameters,
                 return sd_varlink_error_invalid_parameter_name(link, "uid");
         uid = (uid_t) sd_json_variant_unsigned(p);
 
+        if (sd_varlink_get_peer_uid(link, &peer) < 0 || !peer_can_read_uid(peer, uid))
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
         if (!manager_instance->identities)
-                return identity_request(link, parameters, vl_get_user_identity);
+                return identity_request(link, peer, parameters, vl_get_user_identity);
         (void) userdb_query_identity(uid, &verified, &source, &key);
 
         r = sd_json_buildo(&result,
@@ -988,7 +1012,7 @@ static int vl_evaluate_policy(sd_varlink *link, sd_json_variant *parameters,
         TrustPolicyDecision decision;
         sd_json_variant *p;
         const char *policy, *sid, *verification_source = "";
-        uid_t uid = 0;
+        uid_t peer, uid;
         int r;
 
         p = sd_json_variant_by_key(parameters, "policy");
@@ -1008,15 +1032,17 @@ static int vl_evaluate_policy(sd_varlink *link, sd_json_variant *parameters,
         if (!streq(policy, "fresh-user-verification") && !streq(policy, "local-trusted-session") &&
             !streq(policy, "verified-boot"))
                 return sd_varlink_error(link, "io.platformd.Trust.UnknownPolicy", NULL);
+        if (sd_varlink_get_peer_uid(link, &peer) < 0)
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
         if (!streq(policy, "fresh-user-verification") && !m->identities)
-                return identity_request(link, parameters, vl_evaluate_policy);
+                return identity_request(link, peer, parameters, vl_evaluate_policy);
         if (!streq(policy, "fresh-user-verification")) {
                 sd_json_variant *quality = sd_json_variant_by_key(
                                 sd_json_variant_by_index(m->identities, 0), "bootQuality");
                 input.boot_verified = sd_json_variant_is_string(quality) &&
                                       streq(sd_json_variant_string(quality), "verified-local");
         }
-        if (*sid && sd_session_get_uid(sid, &uid) >= 0) {
+        if (session_is_visible(sid, peer, &uid)) {
                 TrackedSession *tracked = find_tracked(m, sid);
 
                 input.session_exists = true;
@@ -1956,10 +1982,16 @@ static int vl_list_auth_events(sd_varlink *link, sd_json_variant *parameters,
                                sd_varlink_method_flags_t flags, void *userdata) {
         Manager *m = manager_instance;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *arr = NULL, *result = NULL;
+        uid_t peer;
         int r = 0;
 
+        if (sd_varlink_get_peer_uid(link, &peer) < 0)
+                return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
         for (AuthEvent *e = m->events; e && r >= 0; e = e->next) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *o = NULL;
+
+                if (!peer_can_read_uid(peer, e->uid))
+                        continue;
                 if ((r = auth_event_to_json(e, &o)) >= 0)
                         r = sd_json_variant_append_array(&arr, o);
         }
@@ -2062,8 +2094,8 @@ static int vl_get_runtime_log_run(sd_varlink *link, sd_json_variant *parameters,
 /* Producing a TPM quote, NV certification, or credential activation is a
  * signing operation on a shared device. If it were open to every local
  * peer it would let any user monopolize the TPM and stall the daemon (and with
- * it every PAM gate check). Reading recorded state stays open to all; producing
- * fresh evidence is privileged. */
+ * it every PAM gate check). The runtime log contains records for all users and
+ * must be replayed without filtering. */
 static bool peer_is_root(sd_varlink *link) {
         uid_t peer;
         return sd_varlink_get_peer_uid(link, &peer) >= 0 && peer == 0;
@@ -2693,7 +2725,7 @@ static void on_disconnect(sd_varlink_server *server, sd_varlink *link, void *use
 
 static int vl_get_runtime_log(sd_varlink *link, sd_json_variant *parameters,
                        sd_varlink_method_flags_t flags, void *userdata) {
-        return backend_request(link, parameters, vl_get_runtime_log_run, false);
+        return backend_request(link, parameters, vl_get_runtime_log_run, true);
 }
 
 static int vl_get_measured_boot(sd_varlink *link, sd_json_variant *parameters,

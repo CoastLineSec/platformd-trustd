@@ -41,8 +41,13 @@
     evaluates its policies, and produces attestation. It is a client of the
     <constant>io.platformd.Trust</constant>
     <citerefentry><refentrytitle>varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry>
-    interface; the reading commands require no privilege, while the attestation
-    commands (<command>attest</command>, <command>attest-token</command>,
+    interface. Boot evidence is available to all callers. Session and
+    authentication records are restricted to the caller's user ID. Other
+    users' sessions are treated as absent, including for policy evaluation.
+    User ID 0 may inspect all records.</para>
+
+    <para><command>runtime-log</command> and the attestation commands
+    (<command>attest</command>, <command>attest-token</command>,
     <command>enroll</command>, <command>activate-credential</command>) must run as
     root. The daemon restricts evidence production because it is a signing
     operation on the shared TPM. <command>provision</command> and
@@ -67,7 +72,7 @@
 
       <varlistentry>
         <term><command>list-sessions</command></term>
-        <listitem><para>List the tracked login sessions with their lock and
+        <listitem><para>List visible login sessions with their lock and
         verification state.</para></listitem>
       </varlistentry>
 
@@ -111,7 +116,8 @@
         TPM NV index, with the baseline and current values needed to replay it.
         Version 2 extends the SHA-256 digest of each serialized record. Its boot
         ID, timestamps, provenance, and payload are included in that digest.
-        Lock summaries are shown separately. Their counts are not measured.</para></listitem>
+        Lock summaries are shown separately. Their counts are not measured.
+        This command requires user ID 0.</para></listitem>
       </varlistentry>
 
       <varlistentry>

@@ -58,7 +58,7 @@ if command -v varlinkctl >/dev/null 2>&1; then
         R=$(vc EvaluatePolicy '{"policy":"totally-bogus","sessionId":"x"}')
         echo "$R" | grep -q 'UnknownPolicy' || fail "unknown policy: wrong error: $R"
 
-        R=$(vc GetUserIdentity '{"uid":0}') || fail "GetUserIdentity errored: $R"
+        R=$(vc GetUserIdentity "{\"uid\":$(id -u)}") || fail "GetUserIdentity errored: $R"
         echo "$R" | grep -q '"userName"' || fail "GetUserIdentity has no userName: $R"
 
         # The test environment has no TPM backend, including for a root caller.
@@ -71,9 +71,16 @@ if command -v varlinkctl >/dev/null 2>&1; then
                         || fail "Attest from a non-root caller was not refused: $R"
         fi
 
-        R=$(vc GetRuntimeLog '{}') || fail "GetRuntimeLog errored: $R"
-        echo "$R" | grep -q '"nvIndex"' || fail "GetRuntimeLog has no nvIndex: $R"
-        echo "$R" | grep -q '"complete"' || fail "GetRuntimeLog has no completeness flag: $R"
+        if [ "$(id -u)" = "0" ]; then
+                R=$(vc GetRuntimeLog '{}') || fail "GetRuntimeLog errored: $R"
+                echo "$R" | grep -q '"nvIndex"' || fail "GetRuntimeLog has no nvIndex: $R"
+                echo "$R" | grep -q '"complete"' || fail "GetRuntimeLog has no completeness flag: $R"
+        else
+                if R=$(vc GetRuntimeLog '{}'); then
+                        fail "GetRuntimeLog from a non-root caller was accepted"
+                fi
+                echo "$R" | grep -q 'PermissionDenied' || fail "GetRuntimeLog: wrong error: $R"
+        fi
 
         # Event submission is root-only. Confirm an unprivileged caller is rejected.
         SUBMIT='{"user":"x","uid":1,"pamService":"t","tty":"","remoteHost":"","phase":"session","declaredMethod":"password","result":"success","sessionId":"1"}'
@@ -95,10 +102,16 @@ else
         echo "SKIP: varlinkctl unavailable; Varlink-surface checks skipped"
 fi
 
-# trustctl reader commands must all succeed against the running daemon.
 "$TRUSTCTL" status | grep -q "^Boot:" || fail "trustctl status: no boot evidence"
 for cmd in pcrs list-sessions events runtime-log; do
-        "$TRUSTCTL" "$cmd" >/dev/null 2>&1 || fail "trustctl $cmd errored"
+        if [ "$cmd" = runtime-log ] && [ "$(id -u)" != 0 ]; then
+                if R=$("$TRUSTCTL" "$cmd" 2>&1); then
+                        fail "trustctl runtime-log succeeded for a non-root caller"
+                fi
+                echo "$R" | grep -q 'Permission denied: .*UID 0' || fail "trustctl runtime-log: wrong error: $R"
+        else
+                "$TRUSTCTL" "$cmd" >/dev/null 2>&1 || fail "trustctl $cmd errored"
+        fi
         if "$TRUSTCTL" "$cmd" extra >/dev/null 2>&1; then
                 fail "trustctl $cmd accepted an unexpected argument"
         fi

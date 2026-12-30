@@ -9,26 +9,36 @@
 
 #include <systemd/sd-login.h>
 
+static bool multiple_sessions(void) {
+        const char *mode = getenv("PLATFORMD_TRUST_TEST_SESSION");
+
+        return mode && strcmp(mode, "multiple") == 0;
+}
+
 static bool session_valid(const char *id) {
-        return getenv("PLATFORMD_TRUST_TEST_SESSION") && strcmp(id, "test-session") == 0;
+        return (getenv("PLATFORMD_TRUST_TEST_SESSION") && strcmp(id, "test-session") == 0) ||
+               (multiple_sessions() && strcmp(id, "other-session") == 0);
 }
 
 int __wrap_sd_get_sessions(char ***ret) {
-        char **sessions = calloc(2, sizeof(char *));
+        char **sessions = calloc(3, sizeof(char *));
 
         if (!sessions)
                 return -ENOMEM;
+        if ((session_valid("test-session") && !(sessions[0] = strdup("test-session"))) ||
+            (multiple_sessions() && !(sessions[1] = strdup("other-session")))) {
+                free(sessions[0]);
+                free(sessions);
+                return -ENOMEM;
+        }
         *ret = sessions;
-        if (!session_valid("test-session"))
-                return 0;
-        sessions[0] = strdup("test-session");
-        return sessions[0] ? 1 : -ENOMEM;
+        return sessions[1] ? 2 : sessions[0] ? 1 : 0;
 }
 
 int __wrap_sd_session_get_uid(const char *id, uid_t *ret) {
         if (!session_valid(id))
                 return -ENXIO;
-        *ret = getuid();
+        *ret = multiple_sessions() ? (strcmp(id, "test-session") == 0 ? 64001 : 64002) : getuid();
         return 0;
 }
 
@@ -55,7 +65,7 @@ static int session_string(const char *id, char **ret, const char *value) {
 }
 
 int __wrap_sd_session_get_username(const char *id, char **ret) {
-        return session_string(id, ret, "test-user");
+        return session_string(id, ret, strcmp(id, "test-session") == 0 ? "test-user" : "other-user");
 }
 
 int __wrap_sd_session_get_seat(const char *id, char **ret) {
@@ -75,13 +85,13 @@ int __wrap_sd_session_get_state(const char *id, char **ret) {
 }
 
 int __wrap_sd_session_get_tty(const char *id, char **ret) {
-        return session_string(id, ret, "tty1");
+        return session_string(id, ret, strcmp(id, "test-session") == 0 ? "tty1" : "tty2");
 }
 
 struct passwd *__wrap_getpwuid(uid_t uid) {
         static struct passwd record;
 
         record.pw_uid = uid;
-        record.pw_name = "test-user";
+        record.pw_name = multiple_sessions() && uid == 64002 ? "other-user" : "test-user";
         return &record;
 }

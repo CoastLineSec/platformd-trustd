@@ -5,6 +5,7 @@
 interface io.platformd.Trust
 
 # Local boot identity, operating system release, and observed platform state.
+# Available to all callers.
 method GetBootEvidence() -> (
         bootId: string,
         machineId: string,
@@ -23,7 +24,7 @@ type Pcr (
         sha256: string
 )
 
-# The TPM SHA-256 PCR bank and event log availability.
+# The TPM SHA-256 PCR bank and event log availability. Available to all callers.
 method GetMeasuredBoot() -> (
         available: bool,
         pcrBank: string,
@@ -56,14 +57,16 @@ type Session (
         evidenceQuality: string
 )
 
-# Every logind session, as a trust record. lockState comes from logind.
+# The caller's logind sessions, or all sessions for UID 0. lockState comes from logind.
 # Verification fields come from qualifying authentication event submissions.
 method ListSessions() -> (sessions: []Session)
 
-# One session's trust record.
+# One session's trust record. Unless the caller has UID 0, a session of
+# another user is reported as NoSuchSession.
 method GetSessionTrust(sessionId: string) -> (session: Session)
 
-# Public identity data for a user ID. A signed systemd-homed record is reported
+# Identity data for the caller's UID. Only UID 0 may query other users.
+# A signed systemd-homed record is reported
 # as verified after its Ed25519 signature is checked.
 method GetUserIdentity(uid: int) -> (
         userName: string,
@@ -84,7 +87,9 @@ type PolicyResult (
         verificationSource: string
 )
 
-# Evaluate a named local policy. reasonCode is stable and machine-readable.
+# Evaluate a named local policy. A session of another user is treated as
+# absent unless the caller has UID 0. verified-boot does not require a session.
+# reasonCode is stable and machine-readable.
 # result is "policy-satisfied" or "denied".
 # verificationSource names the last qualifying session evidence, even when
 # stale: "platformd-verifyd" or "pam-login". Empty if absent or not applicable.
@@ -144,7 +149,7 @@ method SubmitVerificationEvent(
         verificationRealtimeUSec: int
 ) -> ()
 
-# Recent authentication events, newest first. The list is bounded and in-memory.
+# Recent authentication events of the caller, newest first. UID 0 sees all events.
 method ListAuthEvents() -> (events: []AuthEvent)
 
 # Declare successful interactive PAM authentication before session setup.
@@ -189,6 +194,7 @@ type LockSummary (
         measurementQueued: bool
 )
 
+# Restricted to UID 0. The NV log covers all users and cannot be filtered for replay.
 # Authentication events, sleep events and sampled lock states are measured.
 # lockSummaries contains local observations, not part of the measured log.
 # changes counts transitions. lockState is the final state. freshnessInvalidated
