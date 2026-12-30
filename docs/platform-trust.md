@@ -130,7 +130,37 @@ Accepted events are kept in a bounded in-memory list and are submitted to the
 runtime measurement log. The event list is lost when the daemon exits.
 Acknowledgement records the event and freshness state; it does not wait for TPM
 measurement. TPM work is serialized in a bounded queue with a twenty-second
-overall deadline. A failed or dropped measurement marks the runtime log incomplete.
+overall deadline. Of 64 requests, 16 are reserved for recording events.
+One lock measurement may be outstanding separately. No lock measurement
+is admitted when 48 or more other requests are outstanding. Failure to
+record an authentication event or to complete an admitted measurement
+marks the runtime log incomplete.
+
+## Lock observations
+
+Lock changes affect policy and invalidate freshness immediately. Only
+recording is deferred. The first change starts a one-second timer.
+Further changes do not extend the interval. The service selects the
+earliest due session first, at most once per minute overall and once
+per five minutes per tracked session. The deadlines use `CLOCK_BOOTTIME`.
+Once a summary is due, each session ahead of it adds at most one minute
+to the wait. The backend deadline applies separately.
+
+`GetRuntimeLog` returns the last 64 local `lockSummaries`, oldest first.
+Each summary records the session ID, number of transitions, final state
+and recording time. `freshnessInvalidated` indicates whether any transition
+invalidated freshness, even if the session is now unlocked. An unchanged
+hint does not count as a transition. Removing a session closes any pending
+summary without queuing a measurement.
+
+`measurementQueued` indicates that the final observation was submitted
+for measurement, not that the extension succeeded. The measured record
+describes the sampled state only. Its `freshnessInvalidated` field applies
+to that state, not to the preceding interval. Neither the summary nor the
+count is included in the attestation token. Before producing and returning
+a token, the service rejects a challenge that matches a retained contextual
+verification invalidated by a lock, session removal or sleep. An intervening
+unlock does not restore the verification.
 
 ## Completed login declarations
 
@@ -335,7 +365,12 @@ and a verifier must reject a mismatch. Version 1 extended the description bytes 
 did not bind event timestamps. Its replay rule must not be used for version 2.
 
 The retained log is a window of at most 1024 events from the current service
-instance. Evicting an event advances `baseline` to its resulting digest. A
+instance. At most 256 are lock observations. Eviction advances `baseline`
+to the digest of the oldest event. At either limit, a new lock observation
+may replace only a lock observation at the head of the log, with no earlier
+extension pending. Otherwise the service retains only the local summary.
+The same applies when the queue has no capacity for lock observations.
+Completeness describes the measured sequence, not every change of lock state. A
 restart establishes a new baseline from the existing NV value and does not
 recover earlier records. This also applies when upgrading from version 1; the
 index is neither replaced nor cleared. Completeness applies to the retained

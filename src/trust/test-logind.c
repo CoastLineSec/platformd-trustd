@@ -192,13 +192,19 @@ int main(void) {
                                               "LockedHint", NULL) >= 0);
         await_state(&m, 1);
         assert(s->state.last_verification_boottime_usec == 0);
+        assert(s->lock_changes == 1 && s->lock_invalidated && m.lock_timer);
+        assert(sd_event_source_get_time(m.lock_timer, &deadline) >= 0);
         locked = false;
         assert(sd_bus_emit_properties_changed(sender, TEST_PATH, "org.freedesktop.login1.Session",
                                               "LockedHint", NULL) >= 0);
         await_state(&m, 0);
+        assert(s->lock_changes == 2 && s->lock_due == deadline);
         trust_session_record_verification(&s->state, now_boottime(), now_real());
         assert(sd_bus_release_name(sender, "org.freedesktop.login1") >= 0);
         await_state(&m, -2);
+        assert(!m.lock_timer && m.n_lock_summaries == 1);
+        assert(m.lock_summaries[0].changes == 2 && m.lock_summaries[0].state == 0);
+        assert(m.lock_summaries[0].invalidated && !m.lock_summaries[0].queued);
         locked = true;
         assert(sd_bus_request_name(sender, "org.freedesktop.login1", 0) >= 0);
         await_state(&m, 1);

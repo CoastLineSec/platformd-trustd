@@ -180,7 +180,19 @@ type RuntimeEvent (
         realtimeUSec: int
 )
 
-# Authentication and lock state events are extended into a TPM NV index.
+type LockSummary (
+        sessionId: string,
+        changes: int,
+        lockState: string,
+        freshnessInvalidated: bool,
+        realtimeUSec: int,
+        measurementQueued: bool
+)
+
+# Authentication events, sleep events and sampled lock states are measured.
+# lockSummaries contains local observations, not part of the measured log.
+# changes counts transitions. lockState is the final state. freshnessInvalidated
+# covers the entire interval. measurementQueued refers only to the final state.
 # baseline precedes the retained window of at most 1024 events. current is the
 # live value. Version 2 replay extends SHA256(description), not description.
 # complete requires a matching replay and no measurement failure
@@ -191,6 +203,7 @@ method GetRuntimeLog() -> (
         baseline: string,
         current: string,
         events: []RuntimeEvent,
+        lockSummaries: []LockSummary,
         complete: bool,
         evidenceQuality: string
 )

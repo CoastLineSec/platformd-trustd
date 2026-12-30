@@ -25,25 +25,27 @@ trustd = executable(
         install_dir : get_option('libexecdir'),
 )
 
+test_session_link_args = [
+        '-Wl,--wrap=getpwuid',
+        '-Wl,--wrap=sd_get_sessions',
+        '-Wl,--wrap=sd_session_get_uid',
+        '-Wl,--wrap=sd_session_get_username',
+        '-Wl,--wrap=sd_session_get_seat',
+        '-Wl,--wrap=sd_session_get_type',
+        '-Wl,--wrap=sd_session_get_class',
+        '-Wl,--wrap=sd_session_get_state',
+        '-Wl,--wrap=sd_session_get_tty',
+        '-Wl,--wrap=sd_session_get_leader',
+        '-Wl,--wrap=sd_session_is_active',
+        '-Wl,--wrap=sd_session_is_remote',
+]
+
 test_trustd = executable(
         'platformd-trustd-test',
         'trustd.c', attest_src, 'runtime-event.c', 'trust-util.c', 'verify.c', 'worker.c', 'test-session.c',
         dependencies : trustd_deps,
         c_args : '-DTRUSTD_TESTING',
-        link_args : [
-                '-Wl,--wrap=getpwuid',
-                '-Wl,--wrap=sd_get_sessions',
-                '-Wl,--wrap=sd_session_get_uid',
-                '-Wl,--wrap=sd_session_get_username',
-                '-Wl,--wrap=sd_session_get_seat',
-                '-Wl,--wrap=sd_session_get_type',
-                '-Wl,--wrap=sd_session_get_class',
-                '-Wl,--wrap=sd_session_get_state',
-                '-Wl,--wrap=sd_session_get_tty',
-                '-Wl,--wrap=sd_session_get_leader',
-                '-Wl,--wrap=sd_session_is_active',
-                '-Wl,--wrap=sd_session_is_remote',
-        ],
+        link_args : test_session_link_args,
 )
 
 # Build the PAM module when libpam is available.
@@ -254,7 +256,15 @@ if have_tpm2
              args : [meson.current_source_dir() / 'test-attest.sh', test_attest], timeout : 60)
         test_attest_startup = executable('test-attest-startup',
                 'test-attest-startup.c', 'attest.c', 'attestation-verify.c', 'runtime-event.c',
-                'trust-util.c', 'verify.c', 'worker.c', dependencies : trustd_deps)
+                'test-session.c', 'trust-util.c', 'verify.c', 'worker.c', dependencies : trustd_deps,
+                link_args : test_session_link_args + [
+                        '-Wl,--wrap=Esys_NV_Extend',
+                        '-Wl,--wrap=sd_varlink_get_peer_uid',
+                        '-Wl,--wrap=sd_varlink_reply',
+                        '-Wl,--wrap=sd_journal_send',
+                        '-Wl,--wrap=worker_start',
+                        '-Wl,--wrap=worker_free',
+                ])
         test('attest-startup', find_program('sh'),
              args : [meson.current_source_dir() / 'test-attest-startup.sh', test_attest_startup], timeout : 60)
 endif

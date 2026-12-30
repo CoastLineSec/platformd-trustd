@@ -50,6 +50,22 @@
 static inline void freep(void *p) { free(*(void **) p); }
 #define _cleanup_free_ _cleanup_(freep)
 
+#define RUNTIME_LOG_MAX 1024
+#define LOCK_RECORDS_MAX (RUNTIME_LOG_MAX / 4)
+#define LOCK_INTERVAL_USEC UINT64_C(60000000)
+#define SESSION_LOCK_INTERVAL_USEC (5 * LOCK_INTERVAL_USEC)
+#define LOCK_SUMMARIES_MAX 64
+#define BACKEND_REQUESTS_MAX 64
+#define BACKEND_RESERVED 16
+#define AUTH_SESSION_MAX 256
+
+typedef struct LockSummary {
+        char session[AUTH_SESSION_MAX + 1];
+        uint64_t changes, realtime_usec;
+        int state;
+        bool invalidated, queued;
+} LockSummary;
+
 typedef struct TrackedSession {
         struct TrackedSession *next;
         char *id;
@@ -57,6 +73,8 @@ typedef struct TrackedSession {
         sd_bus_slot *lock_query;
         TrustSessionState state;
         uint64_t verification_invalidated_usec;
+        uint64_t serial, lock_due, next_lock, lock_changes;
+        bool lock_invalidated;
         bool login_completed, verification_from_login;
 } TrackedSession;
 
@@ -84,6 +102,9 @@ typedef struct RuntimeEvent {
         char *desc;
         char digest[65];          /* NV log value after this event (the running chain) */
         uint64_t when;            /* CLOCK_REALTIME us */
+        bool lock;
+        sd_json_variant *verification;
+        uint64_t session_serial;
 } RuntimeEvent;
 
 typedef struct Manager {
@@ -95,6 +116,10 @@ typedef struct Manager {
         LoginAuthentication *logins;
         RuntimeEvent *runtime_log, *runtime_tail;
         unsigned n_events, n_runtime;
+        unsigned n_runtime_locks, n_lock_summaries;
+        LockSummary lock_summaries[LOCK_SUMMARIES_MAX];
+        sd_event_source *lock_timer;
+        uint64_t next_lock, session_serial;
         bool runtime_log_incomplete;
         char baseline_runtime[65];  /* NV log value before the retained window */
         uint64_t fresh_window;    /* seconds; the fresh-user-verification window */
@@ -117,7 +142,8 @@ typedef struct Manager {
 static Manager *manager_instance;
 
 static int identity_request(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_t method);
-static void runtime_event_queue(Manager *m, const char *record, uint64_t realtime_usec);
+static int runtime_event_queue(Manager *m, const char *record, uint64_t realtime_usec,
+                               bool lock, sd_json_variant *verification);
 static int backend_reply(sd_varlink *link, sd_json_variant *parameters);
 static void invalidate_login_authentications(Manager *m);
 
@@ -133,25 +159,29 @@ static uint64_t now_real(void) {
         return (uint64_t) ts.tv_sec * 1000000 + (uint64_t) ts.tv_nsec / 1000;
 }
 
-#define RUNTIME_LOG_MAX 1024
-
-static void record_runtime_event(Manager *m, const RuntimeTimestamp *timestamp, const char *type,
-                                 const char *source, const char *quality, sd_json_variant *payload) {
+static bool record_runtime_event(Manager *m, const RuntimeTimestamp *timestamp, const char *type,
+                                const char *source, const char *quality, sd_json_variant *payload) {
         _cleanup_free_ char *record = NULL;
         RuntimeTimestamp current;
+        bool lock = streq(type, "lock-state");
+        int r;
 
         if (!timestamp) {
                 if (runtime_timestamp_now(&current) < 0) {
                         m->runtime_log_incomplete = true;
-                        return;
+                        return false;
                 }
                 timestamp = &current;
         }
         if (runtime_event_format(timestamp, type, source, quality, payload, &record) < 0) {
                 m->runtime_log_incomplete = true;
-                return;
+                return false;
         }
-        runtime_event_queue(m, record, timestamp->realtime_usec);
+        r = runtime_event_queue(m, record, timestamp->realtime_usec, lock,
+                                streq(source, "io.platformd.Trust.SubmitVerificationEvent") ? payload : NULL);
+        if (r < 0 && !(lock && r == -EBUSY))
+                m->runtime_log_incomplete = true;
+        return r >= 0;
 }
 
 static int64_t seconds_since_verify(const TrackedSession *t) {
@@ -495,11 +525,55 @@ static void query_locked_hint(Manager *m, TrackedSession *s) {
         }
 }
 
+static const char *lock_state_string(int state) {
+        return state < 0 ? "unknown" : state ? "locked" : "unlocked";
+}
+
+static void finish_lock_summary(Manager *m, TrackedSession *s, bool measure) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *payload = NULL;
+        LockSummary *summary;
+        RuntimeTimestamp timestamp;
+
+        if (s->lock_changes == 0)
+                return;
+
+        if (m->n_lock_summaries == LOCK_SUMMARIES_MAX) {
+                m->n_lock_summaries--;
+                memmove(m->lock_summaries, m->lock_summaries + 1, m->n_lock_summaries * sizeof(LockSummary));
+        }
+        summary = &m->lock_summaries[m->n_lock_summaries++];
+        *summary = (LockSummary) {
+                .changes = s->lock_changes,
+                .state = s->state.lock_state,
+                .invalidated = s->lock_invalidated,
+                .realtime_usec = now_real(),
+        };
+        strcpy(summary->session, s->id);
+        s->lock_changes = s->lock_due = 0;
+        s->lock_invalidated = false;
+
+        if (!measure)
+                return;
+
+        /* Version 2 measures the final observation only. A count is not part of the signed record. */
+        if (runtime_timestamp_now(&timestamp) < 0 ||
+            sd_json_buildo(&payload,
+                           SD_JSON_BUILD_PAIR_STRING("sessionId", summary->session),
+                           SD_JSON_BUILD_PAIR_STRING("lockState", lock_state_string(summary->state)),
+                           SD_JSON_BUILD_PAIR_BOOLEAN("freshnessInvalidated", summary->state != 0)) < 0) {
+                m->runtime_log_incomplete = true;
+                return;
+        }
+        summary->realtime_usec = timestamp.realtime_usec;
+        summary->queued = record_runtime_event(m, &timestamp, "lock-state",
+                                               "org.freedesktop.login1.Session.LockedHint", "observed", payload);
+}
+
 static void track_session(Manager *m, const char *id, const char *path, int locked) {
         TrackedSession *s = find_tracked(m, id);
         char *copy;
 
-        if (!trust_text_valid(id, 256) || !*id || !path)
+        if (!trust_text_valid(id, AUTH_SESSION_MAX) || !*id || !path)
                 return;
         if (s && s->path && streq(s->path, path))
                 return;
@@ -521,8 +595,10 @@ static void track_session(Manager *m, const char *id, const char *path, int lock
                 s->next = m->sessions;
                 m->sessions = s;
         }
+        finish_lock_summary(m, s, false);
         free(s->path);
         s->path = copy;
+        s->serial = ++m->session_serial;
         trust_session_set_lock(&s->state, locked);
         trust_session_invalidate_verification(&s->state);
         query_locked_hint(m, s);
@@ -533,6 +609,9 @@ static void untrack_by_path(Manager *m, const char *path) {
                 if ((*pp)->path && streq((*pp)->path, path)) {
                         TrackedSession *s = *pp;
                         *pp = s->next;
+                        finish_lock_summary(m, s, false);
+                        if (!m->sessions)
+                                m->lock_timer = sd_event_source_unref(m->lock_timer);
                         sd_bus_slot_unref(s->lock_query);
                         free(s->id);
                         free(s->path);
@@ -774,8 +853,7 @@ static int session_to_json(Manager *m, const char *id, sd_json_variant **ret) {
         _cleanup_free_ char *user_source = NULL, *signing_key = NULL;
         (void) userdb_query_identity(uid, &user_verified, &user_source, &signing_key);
 
-        lock_state = !t || t->state.lock_state < 0 ? "unknown" :
-                     t->state.lock_state > 0 ? "locked" : "unlocked";
+        lock_state = lock_state_string(t ? t->state.lock_state : -1);
         verification_source = session_verification_source(t);
         verification_quality = *verification_source ? "declared" : "unavailable";
 
@@ -1067,6 +1145,65 @@ static void schedule_session_retry(Manager *m) {
                                         now_boottime() + 2000000, 0, on_session_retry, m);
 }
 
+static int on_lock_timer(sd_event_source *source, uint64_t usec, void *userdata);
+
+static void dispatch_lock_changes(Manager *m, uint64_t now) {
+        for (;;) {
+                TrackedSession *first = NULL;
+                uint64_t due;
+
+                for (TrackedSession *s = m->sessions; s; s = s->next)
+                        if (s->lock_changes > 0 && (!first || s->lock_due < first->lock_due))
+                                first = s;
+                if (!first)
+                        return;
+
+                due = first->lock_due > m->next_lock ? first->lock_due : m->next_lock;
+                if (due > now) {
+                        if (sd_event_add_time(m->event, &m->lock_timer, CLOCK_BOOTTIME, due, 1,
+                                              on_lock_timer, m) < 0)
+                                m->runtime_log_incomplete = true;
+                        return;
+                }
+
+                finish_lock_summary(m, first, true);
+                first->next_lock = now + SESSION_LOCK_INTERVAL_USEC;
+                m->next_lock = now + LOCK_INTERVAL_USEC;
+        }
+}
+
+static int on_lock_timer(sd_event_source *source, uint64_t usec, void *userdata) {
+        Manager *m = userdata;
+
+        m->lock_timer = sd_event_source_unref(m->lock_timer);
+        dispatch_lock_changes(m, now_boottime());
+        return 0;
+}
+
+static void note_lock_change(Manager *m, TrackedSession *s, int locked) {
+        bool changed = s->state.lock_state != locked;
+        uint64_t now;
+
+        s->lock_query = sd_bus_slot_unref(s->lock_query);
+        trust_session_set_lock(&s->state, locked);
+        if (locked != 0)
+                invalidate_session_verification(s);
+        if (!changed)
+                return;
+
+        s->lock_invalidated |= locked != 0;
+        if (++s->lock_changes > 1)
+                return;
+
+        /* Further changes must not postpone this deadline. */
+        now = now_boottime();
+        s->lock_due = now + 1000000;
+        if (s->lock_due < s->next_lock)
+                s->lock_due = s->next_lock;
+        m->lock_timer = sd_event_source_unref(m->lock_timer);
+        dispatch_lock_changes(m, now);
+}
+
 static int on_props(sd_bus_message *msg, void *userdata, sd_bus_error *error) {
         Manager *m = userdata;
         TrackedSession *s = find_tracked_by_path(m, sd_bus_message_get_path(msg));
@@ -1107,22 +1244,7 @@ static int on_props(sd_bus_message *msg, void *userdata, sd_bus_error *error) {
 invalid:
         locked = -1;
 update:
-        s->lock_query = sd_bus_slot_unref(s->lock_query);
-        trust_session_set_lock(&s->state, locked);
-        if (locked != 0)
-                invalidate_session_verification(s);
-        {
-                _cleanup_(sd_json_variant_unrefp) sd_json_variant *payload = NULL;
-
-                if (sd_json_buildo(&payload,
-                                  SD_JSON_BUILD_PAIR_STRING("sessionId", s->id),
-                                  SD_JSON_BUILD_PAIR_STRING("lockState", locked < 0 ? "unknown" : locked ? "locked" : "unlocked"),
-                                  SD_JSON_BUILD_PAIR_BOOLEAN("freshnessInvalidated", locked != 0)) < 0)
-                        m->runtime_log_incomplete = true;
-                else
-                        record_runtime_event(m, NULL, "lock-state", "org.freedesktop.login1.Session.LockedHint",
-                                             "observed", payload);
-        }
+        note_lock_change(m, s, locked);
         return 0;
 }
 
@@ -1304,7 +1426,6 @@ fail:
 #define AUTH_PHASE_MAX 32
 #define AUTH_METHOD_MAX 128
 #define AUTH_RESULT_MAX 16
-#define AUTH_SESSION_MAX 256
 
 static void auth_event_free(AuthEvent *e) {
         free(e->user); free(e->service); free(e->tty); free(e->rhost);
@@ -1874,6 +1995,7 @@ static int backend_invalid(sd_varlink *link, const char *name) {
 static int vl_get_runtime_log_run(sd_varlink *link, sd_json_variant *parameters,
                               sd_varlink_method_flags_t flags, void *userdata) {
         Manager *m = manager_instance;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *summaries = NULL;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *arr = NULL, *result = NULL;
         char current[65] = "";
         uint8_t nvval[32];
@@ -1892,6 +2014,26 @@ static int vl_get_runtime_log_run(sd_varlink *link, sd_json_variant *parameters,
                 return r;
         if (!arr && (r = sd_json_variant_new_array(&arr, NULL, 0)) < 0)
                 return r;
+        r = sd_json_variant_new_array(&summaries, NULL, 0);
+        if (r < 0)
+                return r;
+        for (unsigned i = 0; i < m->n_lock_summaries; i++) {
+                LockSummary *s = &m->lock_summaries[i];
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *summary = NULL;
+
+                r = sd_json_buildo(&summary,
+                                   SD_JSON_BUILD_PAIR_STRING("sessionId", s->session),
+                                   SD_JSON_BUILD_PAIR_UNSIGNED("changes", s->changes),
+                                   SD_JSON_BUILD_PAIR_STRING("lockState", lock_state_string(s->state)),
+                                   SD_JSON_BUILD_PAIR_BOOLEAN("freshnessInvalidated", s->invalidated),
+                                   SD_JSON_BUILD_PAIR_UNSIGNED("realtimeUSec", s->realtime_usec),
+                                   SD_JSON_BUILD_PAIR_BOOLEAN("measurementQueued", s->queued));
+                if (r < 0)
+                        return r;
+                r = sd_json_variant_append_array(&summaries, summary);
+                if (r < 0)
+                        return r;
+        }
         complete = !m->runtime_log_incomplete;
         if (attest_nv_read(nvval) == 0)
                 for (int i = 0; i < 32; i++)
@@ -1905,6 +2047,7 @@ static int vl_get_runtime_log_run(sd_varlink *link, sd_json_variant *parameters,
                 SD_JSON_BUILD_PAIR("baseline", SD_JSON_BUILD_STRING(m->baseline_runtime)),
                 SD_JSON_BUILD_PAIR("current", SD_JSON_BUILD_STRING(current)),
                 SD_JSON_BUILD_PAIR("events", SD_JSON_BUILD_VARIANT(arr)),
+                SD_JSON_BUILD_PAIR_VARIANT("lockSummaries", summaries),
                 SD_JSON_BUILD_PAIR("complete", SD_JSON_BUILD_BOOLEAN(complete)),
                 SD_JSON_BUILD_PAIR("evidenceQuality", SD_JSON_BUILD_STRING(
                                 !complete ? "incomplete" :
@@ -2047,6 +2190,30 @@ static int vl_attest_run(sd_varlink *link, sd_json_variant *parameters,
         return backend_reply(link, result);
 }
 
+/* A sampled unlock cannot convey a preceding lock to a version 2 verifier. */
+static bool challenge_invalidated(Manager *m, sd_json_variant *parameters) {
+        const char *nonce = sd_json_variant_string(sd_json_variant_by_key(parameters, "nonceHex"));
+
+        if (!nonce)
+                return false;
+        for (RuntimeEvent *e = m->runtime_log; e; e = e->next) {
+                sd_json_variant *context;
+                TrackedSession *s;
+                uint64_t verified;
+
+                if (!e->verification)
+                        continue;
+                context = sd_json_variant_by_key(e->verification, "context");
+                if (strcasecmp(nonce, sd_json_variant_string(sd_json_variant_by_key(context, "challengeHex"))) != 0)
+                        continue;
+                s = find_tracked(m, sd_json_variant_string(sd_json_variant_by_key(e->verification, "sessionId")));
+                verified = sd_json_variant_unsigned(sd_json_variant_by_key(e->verification, "verificationBoottimeUSec"));
+                if (!s || s->serial != e->session_serial || !session_accepts_verification(m, s, verified, false))
+                        return true;
+        }
+        return false;
+}
+
 /* The envelope is unsigned. Only the embedded TPM structures are signed. */
 static int vl_get_attestation_token_run(sd_varlink *link, sd_json_variant *parameters,
                                     sd_varlink_method_flags_t flags, void *userdata) {
@@ -2067,7 +2234,7 @@ static int vl_get_attestation_token_run(sd_varlink *link, sd_json_variant *param
         sd_json_variant *p;
         int r;
 
-        if (m->runtime_log_incomplete)
+        if (m->runtime_log_incomplete || challenge_invalidated(m, parameters))
                 return backend_error(link, "io.platformd.Trust.AttestationFailed", NULL);
 
         p = sd_json_variant_by_key(parameters, "nonceHex");
@@ -2324,16 +2491,21 @@ static int backend_run(void *userdata, sd_json_variant **ret) {
         return current ? sd_json_buildo(ret, SD_JSON_BUILD_PAIR_STRING("current", current)) : -ENOMEM;
 }
 
+static void runtime_event_free(RuntimeEvent *e) {
+        if (!e)
+                return;
+        sd_json_variant_unref(e->verification);
+        free(e->desc);
+        free(e);
+}
+
 static void backend_free(BackendRequest *q) {
         if (!q)
                 return;
         worker_free(q->worker);
         sd_varlink_unref(q->link);
         sd_json_variant_unref(q->parameters);
-        if (q->event) {
-                free(q->event->desc);
-                free(q->event);
-        }
+        runtime_event_free(q->event);
         free(q);
 }
 
@@ -2343,7 +2515,10 @@ static void backend_finish(Manager *m, BackendRequest *q, int error, sd_json_var
                 sd_json_variant *parameters = sd_json_variant_by_key(result, "parameters");
 
                 if (q->link) {
-                        if (error < 0)
+                        if (q->method == vl_get_attestation_token_run &&
+                            (m->runtime_log_incomplete || challenge_invalidated(m, q->parameters)))
+                                (void) sd_varlink_error(q->link, "io.platformd.Trust.AttestationFailed", NULL);
+                        else if (error < 0)
                                 (void) sd_varlink_error_errno(q->link, error);
                         else if (sd_json_variant_is_string(name))
                                 (void) sd_varlink_error(q->link, sd_json_variant_string(name), parameters);
@@ -2368,13 +2543,14 @@ static void backend_finish(Manager *m, BackendRequest *q, int error, sd_json_var
                         else
                                 m->runtime_log = e;
                         m->runtime_tail = e;
+                        m->n_runtime_locks += e->lock;
                         m->n_runtime++;
-                        if (m->n_runtime > RUNTIME_LOG_MAX) {
+                        if (m->n_runtime > RUNTIME_LOG_MAX || m->n_runtime_locks > LOCK_RECORDS_MAX) {
                                 e = m->runtime_log;
                                 memcpy(m->baseline_runtime, e->digest, sizeof m->baseline_runtime);
                                 m->runtime_log = e->next;
-                                free(e->desc);
-                                free(e);
+                                m->n_runtime_locks -= e->lock;
+                                runtime_event_free(e);
                                 m->n_runtime--;
                         }
                 } else
@@ -2409,18 +2585,32 @@ static int backend_start_next(Manager *m) {
 }
 
 static int backend_enqueue(Manager *m, sd_varlink *link, sd_json_variant *parameters,
-                           sd_varlink_method_t method, const char *description, uint64_t realtime_usec) {
+                           sd_varlink_method_t method, const char *description, uint64_t realtime_usec,
+                           bool lock, sd_json_variant *verification) {
         BackendRequest *q;
         uid_t peer = (uid_t) -1;
-        unsigned total = 0, owned = 0;
+        unsigned total = 0, owned = 0, pending = 0;
 
         if (link && sd_varlink_get_peer_uid(link, &peer) < 0)
                 return -EIO;
         for (q = m->backend_head; q; q = q->next) {
+                if (q->event && q->event->lock) {
+                        if (lock)
+                                return -EBUSY;
+                        continue;
+                }
                 total++;
                 owned += q->peer == peer;
+                pending += !!q->event;
         }
-        if (total >= 64 || (link && owned >= 4))
+        if ((lock || link) && total >= BACKEND_REQUESTS_MAX - BACKEND_RESERVED)
+                return -EBUSY;
+        /* Replay requires a contiguous suffix. Only replace a lock observation at the head
+         * of the log, and only if no earlier extension can move the head. */
+        if (lock && (m->n_runtime + pending >= RUNTIME_LOG_MAX || m->n_runtime_locks >= LOCK_RECORDS_MAX) &&
+            (pending > 0 || !m->runtime_log->lock))
+                return -EBUSY;
+        if (total >= BACKEND_REQUESTS_MAX || (link && owned >= 4))
                 return -EBUSY;
         q = calloc(1, sizeof *q);
         if (!q)
@@ -2437,6 +2627,18 @@ static int backend_enqueue(Manager *m, sd_varlink *link, sd_json_variant *parame
                         return -ENOMEM;
                 }
                 q->event->when = realtime_usec;
+                q->event->lock = lock;
+                if (verification) {
+                        const char *id = sd_json_variant_string(sd_json_variant_by_key(verification, "sessionId"));
+                        TrackedSession *s = find_tracked(m, id);
+
+                        if (!s) {
+                                backend_free(q);
+                                return -ESTALE;
+                        }
+                        q->event->verification = sd_json_variant_ref(verification);
+                        q->event->session_serial = s->serial;
+                }
         }
         if (m->backend_tail)
                 m->backend_tail->next = q;
@@ -2447,16 +2649,16 @@ static int backend_enqueue(Manager *m, sd_varlink *link, sd_json_variant *parame
         return 1;
 }
 
-static void runtime_event_queue(Manager *m, const char *record, uint64_t realtime_usec) {
-        if (backend_enqueue(m, NULL, NULL, NULL, record, realtime_usec) < 0)
-                m->runtime_log_incomplete = true;
+static int runtime_event_queue(Manager *m, const char *record, uint64_t realtime_usec,
+                               bool lock, sd_json_variant *verification) {
+        return backend_enqueue(m, NULL, NULL, NULL, record, realtime_usec, lock, verification);
 }
 
 static int backend_request(sd_varlink *link, sd_json_variant *parameters,
                            sd_varlink_method_t method, bool privileged) {
         if (privileged && !peer_is_root(link))
                 return sd_varlink_error(link, "io.platformd.Trust.PermissionDenied", NULL);
-        return backend_enqueue(manager_instance, link, parameters, method, NULL, 0);
+        return backend_enqueue(manager_instance, link, parameters, method, NULL, 0, false, NULL);
 }
 
 static void on_disconnect(sd_varlink_server *server, sd_varlink *link, void *userdata) {
@@ -2642,7 +2844,8 @@ int main(int argc, char **argv) {
                         close(manager.listener_lock);
                 return EXIT_FAILURE;
         }
-        runtime_event_queue(&manager, NULL, 0);
+        if (runtime_event_queue(&manager, NULL, 0, false, NULL) < 0)
+                manager.runtime_log_incomplete = true;
         setup_logind(&manager);
 
         sd_notify(false, "READY=1\n"
@@ -2678,8 +2881,7 @@ int main(int argc, char **argv) {
         while (manager.runtime_log) {
                 RuntimeEvent *e = manager.runtime_log;
                 manager.runtime_log = e->next;
-                free(e->desc);
-                free(e);
+                runtime_event_free(e);
         }
         sd_bus_flush_close_unref(manager.bus);
         sd_varlink_server_unref(manager.varlink);

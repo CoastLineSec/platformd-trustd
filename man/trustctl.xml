@@ -110,7 +110,8 @@
         authentication, lock, and sleep state events folded into the extend-only
         TPM NV index, with the baseline and current values needed to replay it.
         Version 2 extends the SHA-256 digest of each serialized record. Its boot
-        ID, timestamps, provenance, and payload are included in that digest.</para></listitem>
+        ID, timestamps, provenance, and payload are included in that digest.
+        Lock summaries are shown separately. Their counts are not measured.</para></listitem>
       </varlistentry>
 
       <varlistentry>

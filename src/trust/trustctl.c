@@ -260,10 +260,8 @@ static int cmd_runtime_log(void) {
                jbool(reply, "complete") ? "yes" : "no");
         arr = sd_json_variant_by_key(reply, "events");
         n = arr ? sd_json_variant_elements(arr) : 0;
-        if (n == 0) {
+        if (n == 0)
                 printf("  (no runtime events measured yet)\n");
-                return EXIT_SUCCESS;
-        }
         for (size_t i = 0; i < n; i++) {
                 sd_json_variant *e = sd_json_variant_by_index(arr, i);
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *record = NULL;
@@ -282,6 +280,18 @@ static int cmd_runtime_log(void) {
                                jstr(sd_json_variant_by_key(record, "payload"), "sessionId"), jstr(e, "digest"));
                 else
                         printf("  %s  %-40s %.16s...\n", when, jstr(e, "description"), jstr(e, "digest"));
+        }
+        arr = sd_json_variant_by_key(reply, "lockSummaries");
+        n = sd_json_variant_elements(arr);
+        if (n > 0)
+                printf("Local lock summaries (not measured):\n");
+        for (size_t i = 0; i < n; i++) {
+                sd_json_variant *s = sd_json_variant_by_index(arr, i);
+
+                printf("  %-16s changes=%" PRIu64 " state=%s invalidated=%s measurement-queued=%s\n",
+                       jstr(s, "sessionId"), juint(s, "changes"), jstr(s, "lockState"),
+                       jbool(s, "freshnessInvalidated") ? "yes" : "no",
+                       jbool(s, "measurementQueued") ? "yes" : "no");
         }
         return EXIT_SUCCESS;
 }

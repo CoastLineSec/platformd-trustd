@@ -119,11 +119,77 @@ static void check_log(Manager *m, bool complete_log) {
                 assert(memcmp(value, nv_value, 32) == 0);
 }
 
+static void test_lock_capacity(void) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *payload = NULL;
+        BackendRequest active = { .worker = (Worker *) (uintptr_t) 1 };
+        RuntimeEvent head = {};
+        Manager m = { .backend_head = &active, .backend_tail = &active, .runtime_log = &head };
+        TrackedSession session = { .id = "test-session", .state.lock_state = 1 };
+
+        manager_instance = &m;
+        m.n_runtime = RUNTIME_LOG_MAX;
+        session.lock_changes = 8;
+        finish_lock_summary(&m, &session, true);
+        assert(!active.next && !m.runtime_log_incomplete);
+        assert(m.n_lock_summaries == 1 && !m.lock_summaries[0].queued);
+        assert(m.lock_summaries[0].changes == 8 && m.lock_summaries[0].state == 1);
+
+        m.n_runtime = m.n_runtime_locks = LOCK_RECORDS_MAX;
+        assert(runtime_event_queue(&m, "lock", 1, true, NULL) == -EBUSY);
+        head.lock = true;
+        assert(runtime_event_queue(&m, "lock", 1, true, NULL) >= 0);
+        backend_free(active.next);
+        active.next = NULL;
+        m.backend_tail = &active;
+        head.lock = false;
+        m.n_runtime_locks = 0;
+        m.n_runtime = RUNTIME_LOG_MAX - 1;
+        assert(runtime_event_queue(&m, "authentication", 2, false, NULL) >= 0);
+        assert(runtime_event_queue(&m, "lock", 3, true, NULL) == -EBUSY);
+        m.n_runtime = 0;
+        assert(runtime_event_queue(&m, "lock", 4, true, NULL) >= 0);
+        assert(runtime_event_queue(&m, "lock", 5, true, NULL) == -EBUSY);
+
+        /* The active request and the first authentication occupy two of the 64 slots. */
+        for (unsigned i = 2; i < 64; i++)
+                assert(runtime_event_queue(&m, "authentication", i + 4, false, NULL) >= 0);
+        assert(runtime_event_queue(&m, "authentication", 100, false, NULL) == -EBUSY);
+        assert(!m.runtime_log_incomplete);
+        while (active.next) {
+                BackendRequest *q = active.next;
+                active.next = q->next;
+                backend_free(q);
+        }
+        m.backend_tail = &active;
+        for (unsigned i = 1; i < 48; i++)
+                assert(runtime_event_queue(&m, "authentication", i, false, NULL) >= 0);
+        session.lock_changes = 10;
+        finish_lock_summary(&m, &session, true);
+        assert(!m.lock_summaries[1].queued && !m.runtime_log_incomplete);
+
+        for (unsigned i = 48; i < 64; i++)
+                assert(runtime_event_queue(&m, "authentication", i, false, NULL) >= 0);
+        session.lock_changes = 1;
+        finish_lock_summary(&m, &session, true);
+        assert(!m.lock_summaries[2].queued && !m.runtime_log_incomplete);
+        assert(sd_json_buildo(&payload, SD_JSON_BUILD_PAIR_STRING("sessionId", session.id)) >= 0);
+        assert(!record_runtime_event(&m, NULL, "authentication", "io.platformd.Trust.SubmitAuthEvent",
+                                     "declared", payload));
+        assert(m.runtime_log_incomplete);
+
+        while (active.next) {
+                BackendRequest *q = active.next;
+                active.next = q->next;
+                backend_free(q);
+        }
+}
+
 int main(void) {
         Manager manager = {};
         BackendRequest *request;
         unsigned before;
 
+        test_lock_capacity();
         manager_instance = &manager;
         memset(nv_value, 0xa5, sizeof nv_value);
         request = calloc(1, sizeof *request);

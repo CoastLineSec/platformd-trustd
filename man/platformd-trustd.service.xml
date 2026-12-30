@@ -181,6 +181,14 @@
     <literal>io.platformd.Trust.Attestation.v2</literal>. Runtime replay extends
     the SHA-256 digest of each serialized record, not its bytes directly.</para>
 
+    <para>Lock changes take effect immediately. The service measures at most
+    one lock observation per session in five minutes and one per minute in
+    total. <function>GetRuntimeLog</function> reports the number of changes
+    and the final state separately in <varname>lockSummaries</varname>.
+    These summaries are local observations and are not covered by the NV
+    certification. If a lock measurement would displace an authentication
+    record, only the local summary is recorded.</para>
+
     <para>Creating the runtime-log NV index requires
     <command>platformd-trustd --initialize-runtime-log</command>. The command
     requires user ID 0 and rejects conflicting index definitions. Reads never

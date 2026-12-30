@@ -115,6 +115,48 @@ static sd_json_variant *parameters_new(void) {
         return parameters;
 }
 
+static void test_challenge(Manager *m, TrackedSession *s) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *parameters = NULL;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *reply = NULL;
+        BackendRequest *pending = m->backend_head, *q;
+        sd_json_variant *error;
+        int pair[2];
+
+        assert(sd_json_buildo(&parameters,
+                             SD_JSON_BUILD_PAIR_STRING("nonceHex", "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF")) >= 0);
+        assert(sd_event_new(&m->event) >= 0);
+        m->runtime_log = m->backend_head->event;
+        assert(!challenge_invalidated(m, parameters));
+        s->serial++;
+        assert(challenge_invalidated(m, parameters));
+        s->serial--;
+        q = calloc(1, sizeof *q);
+        assert(q);
+        assert(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair) == 0);
+        assert(sd_varlink_connect_fd(&q->link, pair[0]) >= 0);
+        q->parameters = sd_json_variant_ref(parameters);
+        q->method = vl_get_attestation_token_run;
+        assert(sd_json_buildo(&reply, SD_JSON_BUILD_PAIR_VARIANT("parameters", parameters)) >= 0);
+        current.boottime_usec++;
+        note_lock_change(m, s, 1);
+        note_lock_change(m, s, 0);
+        assert(challenge_invalidated(m, parameters));
+        assert(vl_get_attestation_token_run(NULL, parameters, 0, m) >= 0);
+        error = sd_json_variant_by_key(m->backend_result, "error");
+        assert(streq(sd_json_variant_string(error), "io.platformd.Trust.AttestationFailed"));
+        m->backend_result = sd_json_variant_unref(m->backend_result);
+        m->backend_head = m->backend_tail = q;
+        backend_finish(m, q, 0, reply);
+        assert(replies == 1 && reply_error && streq(reply_error, "io.platformd.Trust.AttestationFailed"));
+        close(pair[1]);
+        m->backend_head = m->backend_tail = pending;
+        assert(sd_json_variant_set_field_string(&parameters, "nonceHex", "00") >= 0);
+        assert(!challenge_invalidated(m, parameters));
+        m->runtime_log = NULL;
+        sd_event_source_unref(m->lock_timer);
+        sd_event_unref(m->event);
+}
+
 static void run(unsigned fault) {
         Manager manager = { .preparing_for_sleep = 0 };
         TrackedSession tracked = { .id = "test-session", .state = { .lock_state = 0 } };
@@ -233,6 +275,7 @@ static void run(unsigned fault) {
                 assert(sd_json_variant_equal(sd_json_variant_by_key(payload, "context"), context));
                 assert(sd_json_variant_unsigned(sd_json_variant_by_key(payload, "verificationBoottimeUSec")) == current.boottime_usec - 1000);
                 sd_json_variant_unref(record);
+                test_challenge(&manager, &tracked);
         } else {
                 assert(reply_error && replies == 0);
                 assert(!manager.events && !manager.backend_head && !manager.runtime_log_incomplete);

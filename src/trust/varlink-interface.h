@@ -136,12 +136,21 @@ static SD_VARLINK_DEFINE_STRUCT_TYPE(RuntimeEvent,
         SD_VARLINK_DEFINE_FIELD(digest, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_FIELD(realtimeUSec, SD_VARLINK_INT, 0));
 
+static SD_VARLINK_DEFINE_STRUCT_TYPE(LockSummary,
+        SD_VARLINK_DEFINE_FIELD(sessionId, SD_VARLINK_STRING, 0),
+        SD_VARLINK_DEFINE_FIELD(changes, SD_VARLINK_INT, 0),
+        SD_VARLINK_DEFINE_FIELD(lockState, SD_VARLINK_STRING, 0),
+        SD_VARLINK_DEFINE_FIELD(freshnessInvalidated, SD_VARLINK_BOOL, 0),
+        SD_VARLINK_DEFINE_FIELD(realtimeUSec, SD_VARLINK_INT, 0),
+        SD_VARLINK_DEFINE_FIELD(measurementQueued, SD_VARLINK_BOOL, 0));
+
 static SD_VARLINK_DEFINE_METHOD(GetRuntimeLog,
         SD_VARLINK_DEFINE_OUTPUT(format, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_OUTPUT(nvIndex, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_OUTPUT(baseline, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_OUTPUT(current, SD_VARLINK_STRING, 0),
         SD_VARLINK_DEFINE_OUTPUT_BY_TYPE(events, RuntimeEvent, SD_VARLINK_ARRAY),
+        SD_VARLINK_DEFINE_OUTPUT_BY_TYPE(lockSummaries, LockSummary, SD_VARLINK_ARRAY),
         SD_VARLINK_DEFINE_OUTPUT(complete, SD_VARLINK_BOOL, 0),
         SD_VARLINK_DEFINE_OUTPUT(evidenceQuality, SD_VARLINK_STRING, 0));
 
@@ -205,6 +214,7 @@ static SD_VARLINK_DEFINE_INTERFACE(io_platformd_Trust, "io.platformd.Trust",
         &vl_method_CompleteLoginAuthentication,
         &vl_method_ListAuthEvents,
         &vl_type_RuntimeEvent,
+        &vl_type_LockSummary,
         &vl_method_GetRuntimeLog,
         &vl_method_Attest,
         &vl_method_GetAttestationToken,
