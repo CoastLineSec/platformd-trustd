@@ -1,6 +1,81 @@
 platformd-trustd NEWS
 =====================
 
+CHANGES WITH 0.1.9:
+
+        Incompatible changes:
+
+        * GetRuntimeLog() and "trustctl runtime-log" now require UID 0.
+          GetRuntimeLog() returns PermissionDenied for other callers. The
+          log covers all users and cannot be replayed if individual records
+          are omitted or redacted.
+
+        * ListSessions() and ListAuthEvents() now return only the caller's
+          own records unless the caller has UID 0. For unprivileged callers,
+          GetUserIdentity() returns PermissionDenied for another UID and
+          GetSessionTrust() returns NoSuchSession for another user's
+          session. EvaluatePolicy() treats such a session as absent.
+          Session policies return "denied" with reason code
+          "session-not-found". The verified-boot policy does not require
+          a session.
+
+        * Lock changes are now sampled for the runtime log. Verifiers must
+          not assume that the log contains every transition. At most one
+          observation is submitted per tracked session in five minutes and
+          one per minute in total. At most 256 of the 1024 retained records
+          are lock observations. Lock changes still take effect immediately.
+
+          GetRuntimeLog() reports the last 64 local summaries in the
+          lockSummaries field. "trustctl runtime-log" displays them
+          separately. Each summary includes the number of changes and the
+          final state. The summaries are not part of the attestation token.
+
+        * Attestation verifiers must be updated before a PAM application
+          on the host declares completed logins. The 0.1.8 verifier
+          rejects the entire token if it contains a login record with
+          qualifiesForFreshness=false, which is the default for such
+          records. The service accepts these declarations without further
+          configuration.
+
+        Authentication and attestation:
+
+        * PAM applications running as UID 0 may now report successful
+          interactive logins. The application calls BeginLoginAuthentication()
+          after authentication and CompleteLoginAuthentication() after
+          opening the session, on the same Varlink connection. The caller
+          must be the leader of the local session of the declared user.
+          The declaration expires 120 seconds after authentication.
+
+          By default, completed logins are recorded for audit only. To
+          accept them as evidence of fresh user verification, list the
+          corresponding PAM services in PLATFORMD_TRUST_LOGIN_SERVICES.
+          Freshness is measured from authentication, not session creation.
+          No changes to the PAM configuration are required.
+
+        * EvaluatePolicy() and "trustctl explain" now report the source of
+          the last qualifying verification, "pam-login" or
+          "platformd-verifyd", even after the freshness interval expires.
+
+        * SubmitAuthEvent() now establishes freshness only if the session
+          is known to be unlocked and the event is received after the last
+          invalidation of both the session and the service. A delayed
+          login declaration does not replace a more recent verification.
+
+        * GetAttestationToken() now returns AttestationFailed if the
+          challenge matches a retained verification invalidated by a lock,
+          removal of the session or sleep. Unlocking the session does not
+          restore the verification.
+
+        * Lock observations no longer displace authentication records or
+          exhaust the measurement queue. The TPM NV index is unchanged.
+          Existing installations need not provision it again.
+
+        Test suite:
+
+        * The tests now accept rejection of duplicate JSON keys by
+          libsystemd 263 when constructing test data. The checks in the
+          service and the verifier are unchanged.
+
 CHANGES WITH 0.1.8:
 
         * The documentation now describes the handling of legacy boot
